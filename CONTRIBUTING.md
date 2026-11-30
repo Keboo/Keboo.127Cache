@@ -104,6 +104,14 @@ suite. To run only those tests:
 dotnet test --project (Join-Path 'Keboo.127Cache.Proxy.Tests' 'Keboo.127Cache.Proxy.Tests.csproj') -- --treenode-filter '/*/*/*/*[Category=EndToEnd]'
 ```
 
+The long-running real-client restore and large-run NuGet protocol tests in
+`Keboo.127Cache.Tests` use the same `EndToEnd` category. To run all tagged tests
+across both projects:
+
+```powershell
+dotnet test --solution Keboo.127Cache.slnx -- --treenode-filter '/*/*/*/*[Category=EndToEnd]'
+```
+
 For the solution-wide Cobertura collection used by CI, use .NET SDK 10.0.403
 or a later 10.0 feature version and supply a new, empty coverage directory:
 
