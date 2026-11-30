@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -12,7 +13,11 @@ using NuGet.Versioning;
 
 namespace Keboo.LocalCache;
 
-public sealed record CachedPackage(string Id, string OriginalVersion, string Version);
+public sealed record CachedDependency(string Id, string Range);
+public sealed record CachedDependencyGroup(string TargetFramework, CachedDependency[] Dependencies);
+public sealed record CachedPackage(
+    string Id, string OriginalVersion, string Version, string? Authors = null, string? Description = null,
+    string[]? PackageTypes = null, CachedDependencyGroup[]? DependencyGroups = null);
 
 internal sealed record CachedPackageAvailability(CachedPackage[] Packages, string[] MissingPackageIds, bool HasInventory)
 {
@@ -31,8 +36,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
 
     private const int InventorySchemaVersion = 1;
     private static readonly uint[] CrcTable = CreateCrcTable();
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<long, SemaphoreSlim> _gates = new();
     private readonly ConcurrentDictionary<long, ArtifactCache> _versionArtifactCaches = new();
     private readonly Dictionary<long, ArtifactCache> _packageArtifactCaches = [];
     private sealed record PackageDigest(string Id, string Sha256);
@@ -51,7 +55,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
     private string InventoryPath(BuildEntry build) => Path.Combine(_options.CacheDirectory, "inventories",
         $"{build.PullRequest}.{build.RunId}.{build.Attempt}.{build.Packages.Id}.json");
 
-    private SemaphoreSlim GateFor(BuildEntry build) => _gates.GetOrAdd(DirectoryFor(build), _ => new SemaphoreSlim(1));
+    private SemaphoreSlim GateFor(BuildEntry build) => _gates.GetOrAdd(build.Packages.Id, _ => new SemaphoreSlim(1));
 
     internal Task<string> GetVersionArtifactAsync(Artifact artifact, CancellationToken cancellationToken) =>
         !independentArtifactCaches ? artifacts.GetAsync(artifact, cancellationToken)
@@ -77,7 +81,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
         }
     }
 
-    // Holds the per-build gates and every artifact cache that may touch these artifacts, so that in-flight
+    // Holds the per-artifact gates and every artifact cache that may touch these artifacts, so in-flight
     // downloads and rewrites finish before the files are removed and no new ones start until the lock is released.
     internal async Task<IDisposable> LockForEvictionAsync(
         IEnumerable<(BuildKey Key, long PackagesArtifactId)> builds, IEnumerable<long> artifactIds,
@@ -86,11 +90,9 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
         var held = new List<IDisposable>();
         try
         {
-            foreach (var directory in builds
-                .Select(x => DirectoryFor(x.Key.PullRequest, x.Key.RunId, x.Key.Attempt, x.PackagesArtifactId))
-                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            foreach (var artifactId in builds.Select(x => x.PackagesArtifactId).Distinct().Order())
             {
-                var gate = _gates.GetOrAdd(directory, _ => new SemaphoreSlim(1));
+                var gate = _gates.GetOrAdd(artifactId, _ => new SemaphoreSlim(1));
                 await gate.WaitAsync(cancellationToken);
                 held.Add(new GateRelease(gate));
             }
@@ -104,8 +106,9 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
                     caches.Add((_versionArtifactCaches.GetOrAdd(id, _ => artifacts.CreateIndependent()), id));
                 }
             }
-            foreach (var cache in caches.Select(x => x.Cache).Distinct())
-                held.Add(await cache.LockAsync(cancellationToken));
+            foreach (var (cache, id) in caches.DistinctBy(x => (x.Cache, x.Id))
+                .OrderBy(x => x.Id).ThenBy(x => RuntimeHelpers.GetHashCode(x.Cache)))
+                held.Add(await cache.LockAsync(id, cancellationToken));
             foreach (var (cache, id) in caches) cache.Forget(id);
             return new HeldLocks(held);
         }
@@ -160,7 +163,10 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
                 "The approved public version cannot be restored safely and was not changed.");
     }
 
-    private static void ValidateFeedMetadata(PackageArchiveReader reader, long artifactId)
+    private sealed record PackageMetadata(
+        string Authors, string Description, string[] PackageTypes, CachedDependencyGroup[] DependencyGroups);
+
+    private static PackageMetadata ReadFeedMetadata(PackageArchiveReader reader, long artifactId)
     {
         try
         {
@@ -179,15 +185,15 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
                 }
             }
             var nuspec = reader.NuspecReader;
-            _ = nuspec.GetAuthors();
-            _ = nuspec.GetDescription();
-            _ = nuspec.GetPackageTypes().ToArray();
-            foreach (var group in nuspec.GetDependencyGroups())
-            {
-                _ = group.TargetFramework.GetShortFolderName();
-                foreach (var dependency in group.Packages)
-                    _ = dependency.VersionRange.ToNormalizedString();
-            }
+            var authors = nuspec.GetAuthors();
+            var description = nuspec.GetDescription();
+            var packageTypes = nuspec.GetPackageTypes().Select(x => x.Name).ToArray();
+            var dependencyGroups = nuspec.GetDependencyGroups().Select(group =>
+                new CachedDependencyGroup(group.TargetFramework.GetShortFolderName(),
+                    group.Packages.Select(dependency =>
+                        new CachedDependency(dependency.Id, dependency.VersionRange.ToNormalizedString())).ToArray()))
+                .ToArray();
+            return new PackageMetadata(authors, description, packageTypes, dependencyGroups);
         }
         catch (Exception exception) when (exception is ArgumentException or FormatException or InvalidOperationException
             or InvalidDataException or PackagingException or System.Xml.XmlException)
@@ -307,7 +313,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
                     await RestoreFromArtifactAsync(build, directory, inventory, cancellationToken);
                 var packages = await VerifyCachedAsync(build, directory, index, cancellationToken);
                 var retained = await ReadRetainedInventoryAsync(build, cancellationToken);
-                if (retained is not null && !SameInventory(retained, packages))
+                if (retained is not null && !InventoriesAgree(retained, packages))
                     throw new InvalidDataException("Cached package inventory does not agree with the retained inventory.");
                 await SaveRetainedInventoryAsync(build, packages, cancellationToken);
                 return packages;
@@ -327,10 +333,23 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
                 if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true);
             }
         }
+
         finally
         {
             gate.Release();
         }
+    }
+
+    internal async Task<CachedPackage> GetMetadataAsync(string id, BuildEntry build, CancellationToken cancellationToken)
+    {
+        var retained = await ReadRetainedInventoryAsync(build, cancellationToken);
+        var package = retained?.SingleOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (package is null || !HasMetadata(package))
+        {
+            var packages = await GetPackagesAsync(build, cancellationToken);
+            package = packages.SingleOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        }
+        return package ?? throw new InvalidDataException($"Package {id} is not present in artifact {build.Packages.Id}.");
     }
 
     private static CachedPackage[]? ReadInventoryOrNull(string index)
@@ -376,7 +395,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
                     return new([], [], false);
                 }
                 if (!ValidInventory(inventory, build)) return new([], [], false);
-                if (retained is not null && !SameInventory(retained, inventory!)) return new([], [], false);
+                if (retained is not null && !InventoriesAgree(retained, inventory!)) return new([], [], false);
             }
             else if (retained is not null)
             {
@@ -446,7 +465,8 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
             || data.RunId != build.RunId || data.Attempt != build.Attempt || data.PullRequest != build.PullRequest
             || data.HeadSha != build.HeadSha || data.PackagesId != build.Packages.Id || data.PackagesName != build.Packages.Name
             || data.VersionId != (build.VersionArtifact?.Id ?? 0) || data.VersionName != (build.VersionArtifact?.Name ?? "")
-            || !ValidInventory(data.Packages, build) || record.Sha256 != InventoryDigest(data))
+            || !ValidInventory(data.Packages, build)
+            || (data.Packages.Any(HasMetadata) && record.Sha256 != InventoryDigest(data)))
             throw new InvalidDataException("The retained package inventory is invalid or belongs to another build.");
         return data.Packages;
     }
@@ -456,9 +476,9 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
         var retained = await ReadRetainedInventoryAsync(build, cancellationToken);
         if (retained is not null)
         {
-            if (!SameInventory(retained, packages))
+            if (!InventoriesAgree(retained, packages))
                 throw new InvalidDataException("Cached package inventory does not agree with the retained inventory.");
-            return;
+            if (SameInventory(retained, packages)) return;
         }
         var data = new InventoryData(_options.Repository, _options.Workflow, build.RunId, build.Attempt, build.PullRequest,
             build.HeadSha, build.Packages.Id, build.Packages.Name, build.VersionArtifact?.Id ?? 0, build.VersionArtifact?.Name ?? "", packages);
@@ -470,9 +490,47 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
     private static string InventoryDigest(InventoryData data) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(data, JsonSettings.Options)));
 
-    private static bool SameInventory(CachedPackage[] first, CachedPackage[] second) =>
-        first.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase)
-            .SequenceEqual(second.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase));
+    private static bool HasMetadata(CachedPackage package) =>
+        package.Authors is not null && package.Description is not null
+        && package.PackageTypes is not null && package.DependencyGroups is not null;
+
+    private static bool SameIdentityInventory(CachedPackage[] first, CachedPackage[] second)
+    {
+        var left = first.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        var right = second.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        return left.Length == right.Length && left.Zip(right).All(pair =>
+            pair.First.Id.Equals(pair.Second.Id, StringComparison.OrdinalIgnoreCase)
+            && pair.First.OriginalVersion == pair.Second.OriginalVersion && pair.First.Version == pair.Second.Version);
+    }
+
+    private static bool SameInventory(CachedPackage[] first, CachedPackage[] second)
+    {
+        if (!SameIdentityInventory(first, second)) return false;
+        var left = first.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        var right = second.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        return left.Zip(right).All(pair =>
+            HasMetadata(pair.First) == HasMetadata(pair.Second)
+            && (!HasMetadata(pair.First) || SameMetadata(pair.First, pair.Second)));
+    }
+
+    private static bool InventoriesAgree(CachedPackage[] first, CachedPackage[] second)
+    {
+        if (!SameIdentityInventory(first, second)) return false;
+        var left = first.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        var right = second.OrderBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        return left.Zip(right).All(pair =>
+            !HasMetadata(pair.First) || !HasMetadata(pair.Second) || SameMetadata(pair.First, pair.Second));
+    }
+
+    private static bool SameMetadata(CachedPackage first, CachedPackage second) =>
+        first.Authors == second.Authors && first.Description == second.Description
+        && (first.PackageTypes ?? []).SequenceEqual(second.PackageTypes ?? [], StringComparer.Ordinal)
+        && SameDependencyGroups(first.DependencyGroups ?? [], second.DependencyGroups ?? []);
+
+    private static bool SameDependencyGroups(CachedDependencyGroup[] first, CachedDependencyGroup[] second) =>
+        first.Length == second.Length && first.Zip(second).All(pair =>
+            pair.First.TargetFramework == pair.Second.TargetFramework
+            && pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies));
 
     private static bool ValidInventory(CachedPackage[]? packages, BuildEntry build)
     {
@@ -495,7 +553,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
             var sealedInventory = JsonSerializer.Deserialize<CachedPackage[]>(index, JsonSettings.Options);
             var seal = JsonSerializer.Deserialize<InventorySeal>(
                 await File.ReadAllBytesAsync(Path.Combine(directory, "integrity.json"), cancellationToken), JsonSettings.Options);
-            if (sealedInventory is null || !SameInventory(inventory, sealedInventory)
+            if (sealedInventory is null || !InventoriesAgree(inventory, sealedInventory)
                 || seal is null || seal.SchemaVersion != CacheSchema.Version || seal.ArtifactId != build.Packages.Id
                 || !string.Equals(seal.ArtifactDigest, build.Packages.Digest, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(seal.InventorySha256, Convert.ToHexString(SHA256.HashData(index)), StringComparison.OrdinalIgnoreCase)
@@ -590,7 +648,7 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
         try
         {
             var generated = await CreateStagingAsync(build, staging, cancellationToken);
-            if (existing is not null && !SameInventory(existing, generated))
+            if (existing is not null && !InventoriesAgree(existing, generated))
                 return null;
 
             Directory.CreateDirectory(Path.GetDirectoryName(directory)!);
@@ -644,9 +702,11 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
         }
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var metadataChanged = false;
         if (packages.Length == 0) throw new InvalidDataException("Cached package inventory is empty.");
-        foreach (var package in packages)
+        for (var indexInPackages = 0; indexInPackages < packages.Length; indexInPackages++)
         {
+            var package = packages[indexInPackages];
             if (package is null || string.IsNullOrEmpty(package.Id) || !PackageIdValidator.IsValidPackageId(package.Id) || !ids.Add(package.Id)
                 || !NuGetVersion.TryParse(package.OriginalVersion, out _)
                 || !NuGetVersion.TryParse(package.Version, out _)
@@ -656,12 +716,23 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
             EnsureClientCacheSafe(package, build);
             var path = FindCachedPath(directory, package)
                 ?? throw new InvalidDataException($"Cached package {package.Id} is missing from artifact {build.Packages.Id}.");
-            using var reader = new PackageArchiveReader(path);
-            var identity = ReadIdentity(reader, build.Packages.Id);
-            if (!identity.Id.Equals(package.Id, StringComparison.OrdinalIgnoreCase)
-                || !identity.Version.ToFullString().Equals(package.Version, StringComparison.Ordinal))
-                throw new InvalidDataException($"Cached package {package.Id} has a mismatched identity in artifact {build.Packages.Id}.");
-            ValidateFeedMetadata(reader, build.Packages.Id);
+            if (!HasMetadata(package))
+            {
+                using var reader = new PackageArchiveReader(path);
+                var identity = ReadIdentity(reader, build.Packages.Id);
+                if (!identity.Id.Equals(package.Id, StringComparison.OrdinalIgnoreCase)
+                    || !identity.Version.ToFullString().Equals(package.Version, StringComparison.Ordinal))
+                    throw new InvalidDataException($"Cached package {package.Id} has a mismatched identity in artifact {build.Packages.Id}.");
+                var metadata = ReadFeedMetadata(reader, build.Packages.Id);
+                packages[indexInPackages] = package with
+                {
+                    Authors = metadata.Authors,
+                    Description = metadata.Description,
+                    PackageTypes = metadata.PackageTypes,
+                    DependencyGroups = metadata.DependencyGroups
+                };
+                metadataChanged = true;
+            }
             paths.Add(package.Id, path);
         }
         var sealPath = Path.Combine(directory, "integrity.json");
@@ -692,9 +763,27 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
         }
         foreach (var package in packages)
         {
-            if (!digests.TryGetValue(package.Id, out var expected)
-                || !string.Equals(expected, await HashFileAsync(paths[package.Id], cancellationToken), StringComparison.OrdinalIgnoreCase))
+            if (!digests.TryGetValue(package.Id, out var expected))
+                throw new InvalidDataException($"Invalid package integrity record for artifact {build.Packages.Id}.");
+            var actual = await HashFileAsync(paths[package.Id], cancellationToken);
+            if (!string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+            {
+                using var reader = new PackageArchiveReader(paths[package.Id]);
+                var identity = ReadIdentity(reader, build.Packages.Id);
+                if (!identity.Id.Equals(package.Id, StringComparison.OrdinalIgnoreCase)
+                    || !identity.Version.ToFullString().Equals(package.Version, StringComparison.Ordinal))
+                    throw new InvalidDataException($"Cached package {package.Id} has a mismatched identity in artifact {build.Packages.Id}.");
                 throw new InvalidDataException($"Cached package {package.Id} failed SHA256 integrity verification in artifact {build.Packages.Id}.");
+            }
+        }
+        if (metadataChanged)
+        {
+            var upgradedIndex = JsonSerializer.SerializeToUtf8Bytes(packages, JsonSettings.Options);
+            await JsonSettings.WriteAtomicAsync(index, packages, cancellationToken);
+            await JsonSettings.WriteAtomicAsync(sealPath, seal with
+            {
+                InventorySha256 = Convert.ToHexString(SHA256.HashData(upgradedIndex))
+            }, cancellationToken);
         }
         return packages;
     }
@@ -703,34 +792,40 @@ public sealed class PackageCache(IOptions<ProxyOptions> proxyOptions, ArtifactCa
     {
         var archivePath = await GetPackageArtifactAsync(build.Packages, cancellationToken);
         Directory.CreateDirectory(staging);
+        var (originals, packages) = await ReadArtifactAsync(build, archivePath, staging, cancellationToken);
+        foreach (var package in packages) EnsureClientCacheSafe(package, build);
+        var versions = packages.ToDictionary(x => x.Id, x => x.Version, StringComparer.OrdinalIgnoreCase);
+        var digests = new List<PackageDigest>();
+        foreach (var package in packages.ToArray())
         {
-    var (originals, packages) = await ReadArtifactAsync(build, archivePath, staging, cancellationToken);
-    foreach (var package in packages) EnsureClientCacheSafe(package, build);
-    var versions = packages.ToDictionary(x => x.Id, x => x.Version, StringComparer.OrdinalIgnoreCase);
-    var digests = new List<PackageDigest>();
-    foreach (var package in packages)
-    {
-        var original = originals[package.Id];
-        var output = Path.Combine(staging, FileNameFor(package.Id));
-        await PackageRewriter.RewriteAsync(original, output,
-            package.Id, package.OriginalVersion, package.Version, versions, _logger, cancellationToken);
-        using (var reader = new PackageArchiveReader(output))
-        {
-            var identity = ReadIdentity(reader, build.Packages.Id);
-            if (!identity.Id.Equals(package.Id, StringComparison.OrdinalIgnoreCase)
-                || !identity.Version.ToFullString().Equals(package.Version, StringComparison.Ordinal))
-                throw new InvalidDataException($"Rewritten package {package.Id} has a mismatched identity in artifact {build.Packages.Id}.");
-            ValidateFeedMetadata(reader, build.Packages.Id);
+            var original = originals[package.Id];
+            var output = Path.Combine(staging, FileNameFor(package.Id));
+            await PackageRewriter.RewriteAsync(original, output,
+                package.Id, package.OriginalVersion, package.Version, versions, _logger, cancellationToken);
+            using (var reader = new PackageArchiveReader(output))
+            {
+                var identity = ReadIdentity(reader, build.Packages.Id);
+                if (!identity.Id.Equals(package.Id, StringComparison.OrdinalIgnoreCase)
+                    || !identity.Version.ToFullString().Equals(package.Version, StringComparison.Ordinal))
+                    throw new InvalidDataException($"Rewritten package {package.Id} has a mismatched identity in artifact {build.Packages.Id}.");
+                var metadata = ReadFeedMetadata(reader, build.Packages.Id);
+                var packageIndex = packages.FindIndex(x => x.Id.Equals(package.Id, StringComparison.OrdinalIgnoreCase));
+                packages[packageIndex] = package with
+                {
+                    Authors = metadata.Authors,
+                    Description = metadata.Description,
+                    PackageTypes = metadata.PackageTypes,
+                    DependencyGroups = metadata.DependencyGroups
+                };
+            }
+            digests.Add(new PackageDigest(package.Id, await HashFileAsync(output, cancellationToken)));
+            File.Delete(original);
         }
-        digests.Add(new PackageDigest(package.Id, await HashFileAsync(output, cancellationToken)));
-        File.Delete(original);
-    }
-    var stagedIndex = Path.Combine(staging, "packages.json");
-    await JsonSettings.WriteAtomicAsync(stagedIndex, packages, cancellationToken);
-    await JsonSettings.WriteAtomicAsync(Path.Combine(staging, "integrity.json"),
-        new InventorySeal(CacheSchema.Version, build.Packages.Id, build.Packages.Digest,
-            await HashFileAsync(stagedIndex, cancellationToken), digests.ToArray()), cancellationToken);
+        var stagedIndex = Path.Combine(staging, "packages.json");
+        await JsonSettings.WriteAtomicAsync(stagedIndex, packages, cancellationToken);
+        await JsonSettings.WriteAtomicAsync(Path.Combine(staging, "integrity.json"),
+            new InventorySeal(CacheSchema.Version, build.Packages.Id, build.Packages.Digest,
+                await HashFileAsync(stagedIndex, cancellationToken), digests.ToArray()), cancellationToken);
         return packages.ToArray();
-        }
     }
 }

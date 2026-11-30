@@ -260,6 +260,18 @@ are read in full and checked for their recorded lengths and CRCs; a readable
 nuspec alone does not establish a healthy payload. CRCs detect corruption, not
 malicious replacement by someone who can also change the recorded CRC.
 
+#### Package ID mapping decision (#12)
+
+The package-id-to-build mapping comes from each build's persisted inventory,
+which records package identity, package types, authors, description, and
+rewritten dependency groups. Search and registration read this inventory rather
+than opening cached nupkgs. A cold cache has no package IDs in GitHub's artifact
+listing, so initial inventory preparation must inspect the candidate build
+artifacts; later requests reuse the inventories and package files. Artifact and
+package-cache locks are keyed by artifact ID, so a slow download does not hold
+up work for other artifacts. Download start and completion, byte count, and
+elapsed time are logged at Information level.
+
 For example, `1.2.0` becomes
 `1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200`, while `1.2.0-beta.3+sha`
 becomes `1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200`. Original

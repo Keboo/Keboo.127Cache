@@ -599,6 +599,8 @@ public class PackageRewriteFeedTests
         var logger = new CollectingLogger<PackageCatalog>();
         await using var app = await StartFeedAsync(fixture, github, new CollectingLogger<PackageCache>(), [100, 101], catalogLogger: logger);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
+        await CatalogTestSynchronization.WhenSettledAsync(app.Services.GetRequiredService<PackageCatalog>(),
+            () => app.Services.GetRequiredService<PackageCatalog>().GetPackagesAsync(CancellationToken.None));
         using var response = JsonDocument.Parse(await client.GetStringAsync("builds"));
         var advertised = response.RootElement.EnumerateArray().ToArray();
         await Assert.That(advertised.Length).IsEqualTo(1);

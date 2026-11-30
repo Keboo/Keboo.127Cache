@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Collections.Concurrent;
 
 using Keboo.LocalCache;
 using Keboo.LocalCache.Testing;
@@ -45,6 +46,31 @@ public sealed class ProxyTests : IAsyncDisposable
         CatalogTestSynchronization.WhenSettledAsync(catalog, () => catalog.GetPackagesAsync(Cancellation));
     private static Task<RunArtifacts[]> GetSettledRunsAsync(PackageCatalog catalog) =>
         CatalogTestSynchronization.WhenSettledAsync(catalog, () => catalog.GetRunArtifactsAsync(Cancellation));
+
+    private sealed class PackageArtifactSource(
+        IReadOnlyDictionary<long, string> archives, bool pauseDownloads = false) : IBuildSource
+    {
+        private readonly ConcurrentDictionary<long, int> _downloads = new();
+        private readonly TaskCompletionSource _bothStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string Name => "fixture";
+        public Task BothStarted => _bothStarted.Task;
+        public int DownloadCount(long artifactId) => _downloads.GetValueOrDefault(artifactId);
+        public void ReleaseDownloads() => _release.TrySetResult();
+        public Task<BuildDiscovery> DiscoverAsync(Func<SourceBuild, bool> isVerified, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+        public Task<SourceBuild> LoadArtifactsAsync(SourceBuild build, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public async Task DownloadAsync(Artifact artifact, string destination, CancellationToken cancellationToken)
+        {
+            _downloads.AddOrUpdate(artifact.Id, 1, (_, count) => count + 1);
+            if (_downloads.Count == archives.Count) _bothStarted.TrySetResult();
+            if (pauseDownloads) await _release.Task.WaitAsync(cancellationToken);
+            File.Copy(archives[artifact.Id], destination);
+        }
+    }
 
     public ProxyTests()
     {
@@ -178,6 +204,111 @@ public sealed class ProxyTests : IAsyncDisposable
         await Assert.That(reader.GetIdentity().Version.ToNormalizedString()).IsEqualTo(build.Version);
         _github.FailDownloads = true;
         await Assert.That(await CreatePackageCache().GetAsync("Velopack", build, Cancellation)).IsEqualTo(results[0]);
+    }
+
+    [Test]
+    [Category("Issue12")]
+    public async Task LookingUpOneBuildDoesNotDownloadAnUnrelatedArtifact()
+    {
+        var firstArtifact = CreatePackageArtifact(201, "Target.Package");
+        var unrelatedArtifact = CreatePackageArtifact(202, "Unrelated.Package");
+        var source = new PackageArtifactSource(new Dictionary<long, string>
+        {
+            [201] = firstArtifact,
+            [202] = unrelatedArtifact
+        });
+        var artifacts = new ArtifactCache(Options.Create(_options), source);
+        var cache = new PackageCache(Options.Create(_options), artifacts);
+        var build = new BuildEntry(100, 1, 755, "head", "", "",
+            new Artifact(201, "packages", false, null), null);
+
+        await cache.GetAsync("Target.Package", build, Cancellation);
+
+        await Assert.That(source.DownloadCount(201)).IsEqualTo(1);
+        await Assert.That(source.DownloadCount(202)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Category("Issue12")]
+    public async Task DifferentPackageArtifactsDownloadConcurrently()
+    {
+        var firstArtifact = CreatePackageArtifact(211, "First.Package");
+        var secondArtifact = CreatePackageArtifact(212, "Second.Package");
+        var source = new PackageArtifactSource(new Dictionary<long, string>
+        {
+            [211] = firstArtifact,
+            [212] = secondArtifact
+        }, pauseDownloads: true);
+        var artifacts = new ArtifactCache(Options.Create(_options), source);
+        var cache = new PackageCache(Options.Create(_options), artifacts);
+        var first = new BuildEntry(101, 1, 755, "head-a", "", "",
+            new Artifact(211, "packages", false, null), null);
+        var second = new BuildEntry(102, 1, 756, "head-b", "", "",
+            new Artifact(212, "packages", false, null), null);
+        var firstWork = cache.GetPackagesAsync(first, Cancellation);
+        var secondWork = cache.GetPackagesAsync(second, Cancellation);
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await source.BothStarted.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            source.ReleaseDownloads();
+        }
+        await Task.WhenAll(firstWork, secondWork);
+        await Assert.That(source.DownloadCount(211)).IsEqualTo(1);
+        await Assert.That(source.DownloadCount(212)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Category("Issue12")]
+    public async Task PersistedPackageMetadataDoesNotRequireReopeningNupkg()
+    {
+        var build = await Assert.That(await GetSettledBuildsAsync(CreateCatalog())).HasSingleItem();
+        var cache = CreatePackageCache();
+        var packages = await cache.GetPackagesAsync(build, Cancellation);
+        var tool = await Assert.That(packages.Single(x => x.Id == "vpk")).IsNotNull();
+        var packagePath = await cache.GetAsync(tool.Id, build, Cancellation);
+        File.Delete(packagePath);
+
+        var metadata = await cache.GetMetadataAsync(tool.Id, build, Cancellation);
+
+        await Assert.That(metadata.PackageTypes).IsEquivalentTo(new[] { "DotnetTool" }, CollectionOrdering.Matching);
+        await Assert.That(metadata.Authors).IsEqualTo("test");
+        await Assert.That(metadata.DependencyGroups).HasSingleItem();
+    }
+
+    [Test]
+    [Category("Issue12")]
+    public async Task RegistrationAndSearchUseInventoryAfterPackageFileIsRemoved()
+    {
+        await using var app = await StartHttpFeedAsync();
+        using var client = CreateHttpClient(app);
+        var catalog = app.Services.GetRequiredService<PackageCatalog>();
+        var build = await Assert.That(await GetSettledBuildsAsync(catalog)).HasSingleItem();
+        var packagePath = await catalog.GetPackagePathAsync("vpk", build, Cancellation);
+        File.Delete(packagePath);
+        var downloads = _github.PackageDownloads;
+
+        using var registration = JsonDocument.Parse(await client.GetStringAsync("/registration/vpk/index.json", Cancellation));
+        var entry = registration.RootElement.GetProperty("items")[0].GetProperty("items")[0].GetProperty("catalogEntry");
+        await Assert.That(entry.GetProperty("authors").GetString()).IsEqualTo("test");
+        await Assert.That(entry.GetProperty("dependencyGroups").GetArrayLength()).IsEqualTo(1);
+        using var search = JsonDocument.Parse(await client.GetStringAsync(
+            "/query?prerelease=true&semVerLevel=2.0.0&packageType=DotnetTool", Cancellation));
+        await Assert.That(search.RootElement.GetProperty("data")[0].GetProperty("id").GetString()).IsEqualTo("vpk");
+        await Assert.That(_github.PackageDownloads).IsEqualTo(downloads);
+    }
+
+    private string CreatePackageArtifact(long artifactId, string packageId)
+    {
+        var package = Path.Combine(_directory, $"{artifactId}.nupkg");
+        FakeGitHub.WritePackage(package, packageId, "1.0.0", dependency: null);
+        var archive = Path.Combine(_directory, $"{artifactId}.zip");
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+            zip.CreateEntryFromFile(package, $"{packageId}.nupkg");
+        return archive;
     }
 
     [Test]
