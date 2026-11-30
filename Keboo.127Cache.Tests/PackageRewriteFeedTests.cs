@@ -674,6 +674,7 @@ public class PackageRewriteFeedTests
     }
 
     [Test]
+    [Category("EndToEnd")]
     public async Task NuGetProtocolResolvesExactLargeRunVersions()
     {
         using var fixture = new PackageRewriteFixture();
