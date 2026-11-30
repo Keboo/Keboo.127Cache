@@ -17,6 +17,7 @@ namespace Keboo.LocalCache.Tests;
 public class NuGetLongVersionRestoreTests
 {
     [Test]
+    [Category("EndToEnd")]
     public async Task RealNuGetRestoreSucceedsAtTheSafeLongFilenameBoundary()
     {
         using var fixture = new PackageRewriteFixture();
@@ -39,6 +40,7 @@ public class NuGetLongVersionRestoreTests
     }
 
     [Test]
+    [Category("EndToEnd")]
     public async Task RealNuGetRestoreExposesAnOverlongClientCacheComponent()
     {
         using var fixture = new PackageRewriteFixture();
@@ -70,6 +72,7 @@ public class NuGetLongVersionRestoreTests
     }
 
     [Test]
+    [Category("EndToEnd")]
     public async Task OverlongBuildIsIsolatedAndAHealthyBuildStillRestores()
     {
         using var fixture = new PackageRewriteFixture();
@@ -127,6 +130,7 @@ public class NuGetLongVersionRestoreTests
     }
 
     [Test]
+    [Category("EndToEnd")]
     public async Task UnicodePackageIdRestoreIsWindowsSafeAndUnixGuarded()
     {
         using var fixture = new PackageRewriteFixture();
@@ -181,6 +185,7 @@ public class NuGetLongVersionRestoreTests
     }
 
     [Test]
+    [Category("EndToEnd")]
     public async Task RealNuGetFloatingRestoreSelectsTheNewestLargeRunWithRunTokens()
     {
         using var fixture = new PackageRewriteFixture();

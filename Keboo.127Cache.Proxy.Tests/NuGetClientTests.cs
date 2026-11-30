@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -12,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
 using NuGet.Packaging;
+using NuGet.Packaging.Signing;
 using NuGet.Versioning;
 
 namespace Keboo.LocalCache.Proxy.Tests;
@@ -51,6 +54,64 @@ public sealed class NuGetClientTests
 
     [Test]
     [Category("EndToEnd")]
+    public async Task PrereleasePackageRestoresWithItsRewrittenInArtifactDependency()
+    {
+        await using var fixture = new NuGetClientFixture();
+        await fixture.StartAsync(includeOlderRun: false, Cancellation, originalVersion: "1.3.67-beta.3");
+        const string pluginVersion = "2.0.0-pr.755.run.r0000000000000000100.attempt.1.artifact.2";
+        const string libraryVersion = "1.3.67-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.2";
+
+        using var assets = await fixture.RestoreAsync("Example.Plugin", pluginVersion, Cancellation);
+        var target = assets.RootElement.GetProperty("targets").GetProperty("net10.0");
+        await Assert.That(target.TryGetProperty($"Example.Plugin/{pluginVersion}", out _)).IsTrue();
+        await Assert.That(target.TryGetProperty($"Velopack/{libraryVersion}", out _)).IsTrue();
+        await Assert.That(target.TryGetProperty("Newtonsoft.Json/13.0.4", out _)).IsTrue();
+
+        using var plugin = new PackageArchiveReader(fixture.InstalledPackage("Example.Plugin", pluginVersion));
+        await Assert.That(plugin.GetIdentity().Version.ToNormalizedString()).IsEqualTo(pluginVersion);
+        var group = await Assert.That(plugin.NuspecReader.GetDependencyGroups()).HasSingleItem();
+        var dependency = await Assert.That(group.Packages).HasSingleItem();
+        await Assert.That(dependency.Id).IsEqualTo("Velopack");
+        await Assert.That(dependency.VersionRange.ToNormalizedString())
+            .IsEqualTo(VersionRange.Parse($"[{libraryVersion}]").ToNormalizedString());
+
+        using var installed = ZipFile.OpenRead(fixture.InstalledPackage("Velopack", libraryVersion));
+        using var payload = installed.GetEntry("runtimes/linux-x64/native/test")!.Open();
+        using var reader = new StreamReader(payload, Encoding.UTF8);
+        await Assert.That(await reader.ReadToEndAsync(Cancellation)).IsEqualTo("unchanged-payload");
+    }
+
+    [Test]
+    [Category("EndToEnd")]
+    public async Task SignedPackageStripsSignatureAndRestoresThroughNuGetClient()
+    {
+        await using var fixture = new NuGetClientFixture();
+        var signedPackage = await fixture.CreateSignedPackageAsync(Cancellation);
+        using (var original = new PackageArchiveReader(signedPackage))
+            await Assert.That(await original.IsSignedAsync(Cancellation)).IsTrue();
+
+        await fixture.StartAsync(includeOlderRun: false, Cancellation, signedPackage);
+        const string version = "1.0.0-pr.755.run.r0000000000000000100.attempt.1.artifact.2";
+        using var assets = await fixture.RestoreAsync("Example.Signed", version, Cancellation);
+        var target = assets.RootElement.GetProperty("targets").GetProperty("net10.0");
+        await Assert.That(target.TryGetProperty($"Example.Signed/{version}", out _)).IsTrue();
+
+        var installedPackage = fixture.InstalledPackage("Example.Signed", version);
+        using (var rewritten = new PackageArchiveReader(installedPackage))
+        {
+            await Assert.That(rewritten.GetIdentity().Id).IsEqualTo("Example.Signed");
+            await Assert.That(rewritten.GetIdentity().Version.ToNormalizedString()).IsEqualTo(version);
+            await Assert.That(await rewritten.IsSignedAsync(Cancellation)).IsFalse();
+        }
+        using var archive = ZipFile.OpenRead(installedPackage);
+        await Assert.That(archive.GetEntry(".signature.p7s") is null).IsTrue();
+        using var payload = archive.GetEntry("runtimes/linux-x64/native/test")!.Open();
+        using var reader = new StreamReader(payload, Encoding.UTF8);
+        await Assert.That(await reader.ReadToEndAsync(Cancellation)).IsEqualTo("unchanged-payload");
+    }
+
+    [Test]
+    [Category("EndToEnd")]
     public async Task StableFloatingRangeRestoresTheNewestRun()
     {
         await using var fixture = new NuGetClientFixture();
@@ -78,10 +139,14 @@ internal sealed class NuGetClientFixture : IAsyncDisposable
 
     public string PackagesDirectory => Path.Combine(_root, "consumer-packages");
 
-    public async Task StartAsync(bool includeOlderRun, CancellationToken cancellationToken, string? additionalPackagePath = null)
+    public async Task StartAsync(
+        bool includeOlderRun,
+        CancellationToken cancellationToken,
+        string? additionalPackagePath = null,
+        string originalVersion = "1.3.67")
     {
         Directory.CreateDirectory(_root);
-        var github = new FakeGitHub(_root, "1.3.67", additionalPackagePath) { OpenPullRequests = [new(755)] };
+        var github = new FakeGitHub(_root, originalVersion, additionalPackagePath) { OpenPullRequests = [new(755)] };
         var externalSource = Path.Combine(_root, "external-source");
         Directory.CreateDirectory(externalSource);
         FakeGitHub.WritePackage(Path.Combine(externalSource, "Newtonsoft.Json.13.0.4.nupkg"), "Newtonsoft.Json", "13.0.4", null);
@@ -117,6 +182,7 @@ internal sealed class NuGetClientFixture : IAsyncDisposable
                 new XElement("packageSourceMapping",
                     new XElement("packageSource", new XAttribute("key", "proxy"),
                         new XElement("package", new XAttribute("pattern", "Example.Plugin")),
+                        new XElement("package", new XAttribute("pattern", "Example.Signed")),
                         new XElement("package", new XAttribute("pattern", "Velopack"))),
                     new XElement("packageSource", new XAttribute("key", "external"),
                         new XElement("package", new XAttribute("pattern", "Newtonsoft.Json"))))))
@@ -185,6 +251,30 @@ internal sealed class NuGetClientFixture : IAsyncDisposable
             ["pack", project, "--no-restore", "--configuration", "Release", "--output", output, "--verbosity", "minimal"],
             cancellationToken);
         return Path.Combine(output, "Example.Tool.3.1.4.nupkg");
+    }
+
+    public async Task<string> CreateSignedPackageAsync(CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(_root);
+        var unsigned = Path.Combine(_root, "Example.Signed.1.0.0.nupkg");
+        FakeGitHub.WritePackage(unsigned, "Example.Signed", "1.0.0", dependency: null);
+        using var rsa = RSA.Create(2048);
+        var certificateRequest = new CertificateRequest("CN=127Cache test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var usages = new OidCollection { new("1.3.6.1.5.5.7.3.3") };
+        certificateRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(usages, critical: true));
+        certificateRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        using var certificate = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var request = new AuthorSignPackageRequest(certificate, NuGet.Common.HashAlgorithmName.SHA256)
+        {
+            AllowUntrustedRoot = true
+        };
+        var signed = Path.Combine(_root, "signed-Example.Signed.1.0.0.nupkg");
+        using (var options = SigningOptions.CreateFromFilePaths(unsigned, signed, overwrite: false,
+            new X509SignatureProvider(null!), NuGet.Common.NullLogger.Instance))
+        {
+            await SigningUtility.SignAsync(options, request, cancellationToken);
+        }
+        return signed;
     }
 
     public async Task InstallToolAsync(string id, string version, CancellationToken cancellationToken)
