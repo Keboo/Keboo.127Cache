@@ -1112,22 +1112,30 @@ public sealed class OfflineFeedTests : IDisposable
         _github.FailDownloads = true;
         File.Delete(sidecar);
         var firstResponseFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var missingResponseFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var repairedResponseFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResponseFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var alphaRequests = 0;
         var alphaPath = PackageUrl("alpha", alphaVersion);
+        // Correlate completions to requests: intervening 404s must not release a later file deletion.
         await using var offline = await StartAsync(onRequestCompleted: path =>
         {
-            if (path != alphaPath) return;
-            if (Interlocked.Increment(ref alphaRequests) == 1) firstResponseFinished.TrySetResult();
-            else secondResponseFinished.TrySetResult();
+            if (path == alphaPath + "?completion=first") firstResponseFinished.TrySetResult();
+            else if (path == alphaPath + "?completion=missing") missingResponseFinished.TrySetResult();
+            else if (path == alphaPath + "?completion=repaired") repairedResponseFinished.TrySetResult();
+            else if (path == alphaPath + "?completion=second") secondResponseFinished.TrySetResult();
         });
-        await offline.App.Services.GetRequiredService<PackageCatalog>().WaitForStartupAsync(CancellationToken.None);
-        using (var rewritten = await offline.Client.GetAsync(PackageUrl("alpha", alphaVersion)))
+        var catalog = offline.App.Services.GetRequiredService<PackageCatalog>();
+        await catalog.WaitForStartupAsync(CancellationToken.None);
+        using (var rewritten = await offline.Client.GetAsync(alphaPath + "?completion=first"))
             await Assert.That(rewritten.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await firstResponseFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+            await catalog.WaitForBackgroundWorkAsync(timeout.Token);
         Directory.Delete(packageDirectory, recursive: true);
-        using (var missingRecord = await offline.Client.GetAsync(PackageUrl("alpha", alphaVersion)))
+        using (var missingRecord = await offline.Client.GetAsync(alphaPath + "?completion=missing"))
             await Assert.That(missingRecord.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await missingResponseFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(secondResponseFinished.Task.IsCompleted).IsFalse();
         await Assert.That(File.Exists(sidecar)).IsFalse();
         await Assert.That(Directory.Exists(packageDirectory)).IsFalse();
 
@@ -1142,12 +1150,15 @@ public sealed class OfflineFeedTests : IDisposable
 
         await File.WriteAllTextAsync(sidecar, originalHash);
         await offline.App.Services.GetRequiredService<IManagementService>().RefreshAsync();
-        using (var repaired = await offline.Client.GetAsync(PackageUrl("alpha", alphaVersion)))
+        using (var repaired = await offline.Client.GetAsync(alphaPath + "?completion=repaired"))
             await Assert.That(repaired.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await repairedResponseFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await File.WriteAllBytesAsync(raw, [.. originalBytes, 42]);
-        using (var rewritten = await offline.Client.GetAsync(PackageUrl("alpha", alphaVersion)))
+        using (var rewritten = await offline.Client.GetAsync(alphaPath + "?completion=second"))
             await Assert.That(rewritten.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await secondResponseFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+            await catalog.WaitForBackgroundWorkAsync(timeout.Token);
         Directory.Delete(packageDirectory, recursive: true);
         await offline.App.Services.GetRequiredService<IManagementService>().RefreshAsync();
         using (var rejected = await offline.Client.GetAsync(PackageUrl("alpha", alphaVersion)))
@@ -1819,7 +1830,7 @@ public sealed class OfflineFeedTests : IDisposable
             var path = context.Request.Path.Value ?? "";
             requests.Enqueue(path);
             try { await next(context); }
-            finally { onRequestCompleted?.Invoke(path); }
+            finally { onRequestCompleted?.Invoke(path + context.Request.QueryString); }
         });
         app.UseExceptionHandler();
         app.MapProxy();
