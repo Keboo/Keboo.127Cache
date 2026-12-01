@@ -13,6 +13,8 @@ public class CacheEvictionTests
         public bool FailDiscovery { get; set; }
         public TaskCompletionSource? DownloadStarted { get; set; }
         public TaskCompletionSource? ReleaseDownload { get; set; }
+        public TaskCompletionSource? RemovalArtifactsLoaded { get; set; }
+        private int _artifactQueries;
 
         public Task<IReadOnlyList<PullRequestInfo>> GetOpenPullRequestsAsync(CancellationToken cancellationToken) =>
             FailDiscovery ? throw new HttpRequestException("offline")
@@ -21,8 +23,14 @@ public class CacheEvictionTests
         public Task<IReadOnlyList<WorkflowRun>> GetRunsAsync(CancellationToken cancellationToken) =>
             FailDiscovery ? throw new HttpRequestException("offline") : inner.GetRunsAsync(cancellationToken);
 
-        public async Task<IReadOnlyList<Artifact>> GetArtifactsAsync(long runId, CancellationToken cancellationToken) =>
-            (await inner.GetArtifactsAsync(runId, cancellationToken)).Select(x => x with { Expired = ArtifactsExpired }).ToArray();
+        public async Task<IReadOnlyList<Artifact>> GetArtifactsAsync(long runId, CancellationToken cancellationToken)
+        {
+            var artifacts = await inner.GetArtifactsAsync(runId, cancellationToken);
+            // The first lookup is population; signal after eviction's classification lookup.
+            if (Interlocked.Increment(ref _artifactQueries) == 2)
+                RemovalArtifactsLoaded?.TrySetResult();
+            return artifacts.Select(x => x with { Expired = ArtifactsExpired }).ToArray();
+        }
 
         public async Task DownloadAsync(Artifact artifact, string destination, CancellationToken cancellationToken)
         {
@@ -174,6 +182,7 @@ public class CacheEvictionTests
         await using var harness = await Harness.CreateAsync(fixture);
         harness.GitHub.DownloadStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.GitHub.ReleaseDownload = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.GitHub.RemovalArtifactsLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var population = Task.Run(async () =>
         {
             try { await harness.Catalog.GetPackagesAsync(CancellationToken.None); }
@@ -182,7 +191,7 @@ public class CacheEvictionTests
         await harness.GitHub.DownloadStarted.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         var removal = harness.Service.RemoveBuildAsync("", 100, 1);
-        await Task.Delay(300);
+        await harness.GitHub.RemovalArtifactsLoaded.Task.WaitAsync(TimeSpan.FromSeconds(30));
         await Assert.That(removal.IsCompleted).IsFalse();
 
         harness.GitHub.ReleaseDownload.SetResult();
@@ -193,6 +202,24 @@ public class CacheEvictionTests
         await Assert.That(result.Builds.Single().BytesReclaimed).IsGreaterThan(0);
         await Assert.That((await harness.Service.GetDiskUsageAsync()).Sources.Single().Builds).IsEmpty();
         await Assert.That(File.Exists(Path.Combine(harness.Cache, "artifacts", "200.zip"))).IsFalse();
+        await Assert.That(harness.Inner.Downloads).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task EvictedBuildIsRemovedFromAStaleUnservedManagementSnapshot()
+    {
+        using var fixture = new PackageRewriteFixture();
+        await using var harness = await Harness.CreateAsync(fixture);
+        await harness.PopulateAsync();
+        var management = new ManagementService(harness.Catalog, harness.Service);
+
+        var snapshot = await management.GetOverviewBuildsAsync();
+        await Assert.That(snapshot.Single().Served).IsFalse();
+        await Assert.That((await management.GetBuildsAsync()).Count).IsEqualTo(1);
+
+        await harness.Service.RemoveBuildAsync("", 100, 1);
+
+        await Assert.That(await management.GetBuildsAsync()).IsEmpty();
     }
 
     [Test]

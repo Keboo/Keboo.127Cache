@@ -22,6 +22,8 @@ internal sealed class OfflineFakeGitHub(string directory) : IGitHubClient
     public long? FailArtifactsForRun { get; set; }
     public long? MissingVersionArtifactForRun { get; set; }
     public bool FailDownloads { get; set; }
+    public long? FailDownloadForArtifact { get; set; }
+    public Exception? DownloadError { get; set; }
     public TaskCompletionSource? DiscoveryBlock { get; set; }
     public TaskCompletionSource? DiscoveryEntered { get; set; }
     public long? BlockDownloadForArtifact { get; set; }
@@ -121,6 +123,7 @@ internal sealed class OfflineFakeGitHub(string directory) : IGitHubClient
             }
         }
         if (FailDownloads) throw new IOException("Synthetic download failure.");
+        if (FailDownloadForArtifact == artifact.Id && DownloadError is { } error) throw error;
         File.Copy(_files[artifact.Id], destination);
     }
 

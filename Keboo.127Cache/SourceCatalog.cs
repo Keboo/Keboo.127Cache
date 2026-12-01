@@ -84,7 +84,7 @@ internal sealed partial class SourceCatalog : IDisposable, IAsyncDisposable
         public bool IsPartial => DiscoveryIncomplete || UnavailableBuilds > 0 || UnavailablePackages > 0 || UnavailableBuildMetadata > 0;
     }
 
-    private sealed record OnlineBuilds(BuildEntry[] Builds, Exception? Failure);
+    private sealed record OnlineBuilds(BuildEntry[] Builds, PublishedPackage[] Packages, Exception? Failure);
     private sealed record OnlinePackages(PublishedPackage[] Packages, Exception? Failure);
     private sealed record OfflineRun(BuildEntry? Build, CachedPackageAvailability Availability, bool VerificationPending = false);
     private sealed record PartialDiscovery(OfflineSnapshot Configuration, Discovery Discovery);
@@ -245,33 +245,8 @@ internal sealed partial class SourceCatalog : IDisposable, IAsyncDisposable
     {
         try
         {
-            var result = new List<PublishedPackage>();
             var online = await GetOnlineBuildsAsync(runs, cancellationToken);
-            var failure = online.Failure;
-            foreach (var build in online.Builds)
-            {
-                try
-                {
-                    foreach (var package in await _packages.GetPackagesAsync(build, cancellationToken))
-                        result.Add(new PublishedPackage(package.Id, build with
-                        {
-                            OriginalVersion = package.OriginalVersion,
-                            Version = package.Version
-                        }));
-                }
-                catch (Exception exception) when (IsBuildFailure(exception) && !_options.RunIds.Contains(build.RunId))
-                {
-                    ReportUnavailableBuild(build, exception);
-                    failure ??= exception;
-                }
-                catch (Exception exception) when (DiscoveryFailure.CanHandleContent(exception, cancellationToken)
-                    && !_options.RunIds.Contains(build.RunId))
-                {
-                    failure ??= exception;
-                }
-            }
-            return new OnlinePackages(
-                result.OrderBy(x => NuGetVersion.Parse(x.Build.Version), VersionComparer.VersionRelease).ToArray(), failure);
+            return new OnlinePackages(online.Packages, online.Failure);
         }
         catch (Exception exception) when (DiscoveryFailure.CanHandleContent(exception, cancellationToken))
         {
@@ -572,22 +547,35 @@ internal sealed partial class SourceCatalog : IDisposable, IAsyncDisposable
             var candidates = _builds.Where(x => visible.Contains((x.RunId, x.Attempt, x.PullRequest)) && !unavailable.Contains(x))
                 .OrderBy(x => BuildVersion(x), PackageRewriter.VersionOrder).ToArray();
             var available = new List<BuildEntry>(candidates.Length);
+            var published = new List<PublishedPackage>();
             foreach (var build in candidates)
             {
                 try
                 {
-                    await _packages.GetPackagesAsync(build, cancellationToken);
+                    var packages = await _packages.GetPackagesAsync(build, cancellationToken);
                     available.Add(build);
+                    published.AddRange(packages.Select(package => new PublishedPackage(package.Id, build with
+                    {
+                        OriginalVersion = package.OriginalVersion,
+                        Version = package.Version
+                    })));
                 }
                 catch (Exception exception) when (IsBuildFailure(exception))
                 {
                     ReportUnavailableBuild(build, exception);
                     failure ??= exception;
                 }
+                catch (Exception exception) when (DiscoveryFailure.CanHandleContent(exception, cancellationToken)
+                    && !_options.RunIds.Contains(build.RunId))
+                {
+                    failure ??= exception;
+                }
             }
             available.Sort((left, right) =>
                 PackageRewriter.VersionOrder.Compare(BuildVersion(left), BuildVersion(right)));
-            return new OnlineBuilds(available.ToArray(), failure);        }
+            var orderedPackages = published.OrderBy(x => NuGetVersion.Parse(x.Build.Version), VersionComparer.VersionRelease).ToArray();
+            return new OnlineBuilds(available.ToArray(), orderedPackages, failure);
+        }
         finally
         {
             _gate.Release();
