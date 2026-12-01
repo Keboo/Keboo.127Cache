@@ -2,5 +2,5 @@ namespace Keboo.LocalCache;
 
 public static class CacheSchema
 {
-    public const int Version = 4;
+    public const int Version = 5;
 }
