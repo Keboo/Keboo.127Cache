@@ -2,12 +2,22 @@
 [CmdletBinding()]
 param(
     [string] $SolutionPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'Keboo.127Cache.slnx'),
-    [string] $CoverageDirectory
+    [string] $CoverageDirectory,
+    [string] $DiagnosticDirectory
 )
 
 $ErrorActionPreference = 'Stop'
 $solution = (Resolve-Path -LiteralPath $SolutionPath).Path
 $arguments = @('test', '--solution', $solution, '--configuration', 'Release', '--no-build')
+
+if ($DiagnosticDirectory) {
+    $diagnosticPath = [IO.Path]::GetFullPath($DiagnosticDirectory, (Get-Location).Path)
+    $arguments += @(
+        '--diagnostic', '--diagnostic-synchronous-write',
+        '--diagnostic-output-directory', $diagnosticPath
+    )
+    Write-Host "CI_TEST_DIAGNOSTICS=$diagnosticPath"
+}
 
 if ($CoverageDirectory) {
     $coveragePath = [IO.Path]::GetFullPath($CoverageDirectory, (Get-Location).Path)

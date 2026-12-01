@@ -50,6 +50,7 @@ function Get-ActualModuleReport {
 $baseline = @(Get-CiCoverageReports -CoverageDirectory $BaselineCoverageDirectory)
 $id = [Guid]::NewGuid().ToString('N')
 $root = Join-Path (Join-Path $repositoryRoot 'TestResults') "ci-discovery-regression-$id"
+$diagnostics = Join-Path (Join-Path $repositoryRoot 'TestResults') 'ci-discovery-diagnostics' "regression-$id"
 $solutionCopies = @()
 $originalGitHubOutput = $env:GITHUB_OUTPUT
 
@@ -91,7 +92,8 @@ public class CiDiscoveryRegression
         $project = Join-Path $projectDirectory "$name.csproj"
         Set-Content -LiteralPath $project -Value $projectSource -Encoding utf8
         Set-Content -LiteralPath (Join-Path $projectDirectory 'Regression.cs') -Value $testSource -Encoding utf8
-        $buildOutput = @(& dotnet build $project --configuration Release --nologo --verbosity quiet 2>&1)
+        $buildOutput = @(& dotnet build $project --configuration Release --nologo --verbosity quiet 2>&1 |
+            & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
         if ($LASTEXITCODE -ne 0) {
             $buildOutput | ForEach-Object { Write-Host $_ }
             throw "Could not build the $case regression project."
@@ -105,8 +107,11 @@ public class CiDiscoveryRegression
         if ($LASTEXITCODE -ne 0) { throw "Could not add the $case project to the copied solution." }
 
         $coverage = Join-Path $root "$case-coverage"
+        Write-Host "CI_DISCOVERY_PHASE=$case-coverage"
         $driverOutput = @(& $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Invoke-CiTests.ps1') `
-            -SolutionPath $solutionCopy -CoverageDirectory $coverage 2>&1)
+            -SolutionPath $solutionCopy -CoverageDirectory $coverage `
+            -DiagnosticDirectory (Join-Path $diagnostics $case) 2>&1 |
+            & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
         if ($LASTEXITCODE -ne 0) {
             $driverOutput | ForEach-Object { Write-Host $_ }
             throw "The $case solution coverage run failed."
@@ -132,8 +137,10 @@ public class CiDiscoveryRegression
             Write-Host "REGRESSION_REPORT=$originalReport"
         }
 
+        Write-Host "CI_DISCOVERY_PHASE=$case-guard"
         $guardOutput = @(& $pwsh -NoProfile -File $DiscoveryScript `
-            -SolutionPath $solutionCopy -BaselineCoverageDirectory $coverage 2>&1)
+            -SolutionPath $solutionCopy -BaselineCoverageDirectory $coverage 2>&1 |
+            & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
         if ($LASTEXITCODE -ne 0) {
             $guardOutput | ForEach-Object { Write-Host $_ }
             throw "The discovery guard rejected the valid $case solution."
