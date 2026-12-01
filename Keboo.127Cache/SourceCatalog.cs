@@ -256,18 +256,39 @@ internal sealed partial class SourceCatalog : IDisposable, IAsyncDisposable
 
     private Task<T> TrackBackground<T>(Func<Task<T>> start)
     {
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = completion.Task;
         lock (_backgroundGate)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(SourceCatalog));
             _backgroundWorkStarted++;
-            var task = start();
             _backgroundWork.Add(task);
             _ = task.ContinueWith(completed =>
             {
                 _ = completed.Exception;
                 lock (_backgroundGate) _backgroundWork.Remove(completed);
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return task;
+        }
+
+        try { _ = CompleteBackgroundAsync(start(), completion); }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
+            throw;
+        }
+        return task;
+    }
+
+    private static async Task CompleteBackgroundAsync<T>(Task<T> work, TaskCompletionSource<T> completion)
+    {
+        try { completion.TrySetResult(await work.ConfigureAwait(false)); }
+        catch (OperationCanceledException exception) when (work.IsCanceled)
+        {
+            completion.TrySetCanceled(exception.CancellationToken);
+        }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
         }
     }
 
