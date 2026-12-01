@@ -289,7 +289,8 @@ public sealed class RuntimeConfigurationTests : IDisposable
         var catalog = provider.GetRequiredService<PackageCatalog>();
         await Assert.That(provider.GetRequiredService<IOptions<ProxyOptions>>().Value.RunIds).IsEmpty();
 
-        var initial = await catalog.GetPackagesAsync(CancellationToken.None);
+        var initial = await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetPackagesAsync(CancellationToken.None));
         await Assert.That(initial.Any(x => x.Id == "Example.Package" && x.Build.RunId == 100)).IsTrue();
         await Assert.That(github.ArtifactQueries).IsEqualTo(1);
         await Assert.That(github.Downloads).IsEqualTo(1);
@@ -299,35 +300,43 @@ public sealed class RuntimeConfigurationTests : IDisposable
                 "pull_request", [new(43)]))
             .ToArray();
         ((MemoryCache)provider.GetRequiredService<IMemoryCache>()).Compact(1);
-        var outsideWindow = await catalog.GetRunArtifactsAsync(CancellationToken.None);
+        var outsideWindow = await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetRunArtifactsAsync(CancellationToken.None));
         await Assert.That(outsideWindow.Select(x => x.RunId).ToArray()).IsEquivalentTo(new long[] { 100 });
-        var builds = await catalog.GetBuildsAsync(CancellationToken.None);
+        var builds = await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetBuildsAsync(CancellationToken.None));
         await Assert.That(builds.Select(x => x.RunId).ToArray()).IsEquivalentTo(new long[] { 100 });
-        var packages = await catalog.GetPackagesAsync(CancellationToken.None);
+        var packages = await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetPackagesAsync(CancellationToken.None));
         await Assert.That(packages.Any(x => x.Id == "Example.Package" && x.Build.RunId == 100)).IsTrue();
         await Assert.That(github.ArtifactQueries).IsEqualTo(1);
         await Assert.That(github.Downloads).IsEqualTo(1);
 
         using (var restarted = services.BuildServiceProvider())
         {
-            var restored = await restarted.GetRequiredService<PackageCatalog>().GetRunArtifactsAsync(CancellationToken.None);
+            var restartedCatalog = restarted.GetRequiredService<PackageCatalog>();
+            var restored = await CatalogTestSynchronization.WhenSettledAsync(restartedCatalog,
+                () => restartedCatalog.GetRunArtifactsAsync(CancellationToken.None));
             await Assert.That(restored.Select(x => x.RunId).ToArray()).IsEquivalentTo(new long[] { 100 });
         }
 
         github.Runs = [new(100, 2, "rerun", "completed", "success", "pull_request", [new(42)])];
         ((MemoryCache)provider.GetRequiredService<IMemoryCache>()).Compact(1);
-        var rerun = await catalog.GetRunArtifactsAsync(CancellationToken.None);
+        var rerun = await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetRunArtifactsAsync(CancellationToken.None));
         await Assert.That(rerun.Single().RunId).IsEqualTo(100L);
         await Assert.That(rerun.Single().Attempt).IsEqualTo(2);
 
         github.Runs = [new(101, 1, "newer", "completed", "success", "pull_request", [new(42)])];
         ((MemoryCache)provider.GetRequiredService<IMemoryCache>()).Compact(1);
-        var newer = await catalog.GetRunArtifactsAsync(CancellationToken.None);
+        var newer = await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetRunArtifactsAsync(CancellationToken.None));
         await Assert.That(newer.Select(x => x.RunId).ToArray()).IsEquivalentTo(new long[] { 101 });
 
         github.OpenPullRequests = [];
         ((MemoryCache)provider.GetRequiredService<IMemoryCache>()).Compact(1);
-        await Assert.That(await catalog.GetRunArtifactsAsync(CancellationToken.None)).IsEmpty();
+        await Assert.That(await CatalogTestSynchronization.WhenSettledAsync(catalog,
+            () => catalog.GetRunArtifactsAsync(CancellationToken.None))).IsEmpty();
     }
 
     [Test]
