@@ -132,7 +132,14 @@ public sealed class WebUiTests
         public async ValueTask DisposeAsync()
         {
             Client.Dispose();
-            await App.DisposeAsync();
+            try
+            {
+                await App.StopAsync();
+            }
+            finally
+            {
+                await App.DisposeAsync();
+            }
         }
     }
 

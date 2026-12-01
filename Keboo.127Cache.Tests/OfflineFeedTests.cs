@@ -1798,6 +1798,7 @@ public sealed class OfflineFeedTests : IDisposable
         _github.DiscoveryError = new IOException("Synthetic offline failure.");
         _github.FailDownloads = true;
         await using var offline = await StartAsync();
+        await offline.App.Services.GetRequiredService<PackageCatalog>().WaitForStartupAsync(CancellationToken.None);
         await Assert.That(await SingleVersionAsync(offline.Client, "alpha")).IsEqualTo(version);
         await Assert.That(_github.DownloadCalls).IsEqualTo(0);
     }
