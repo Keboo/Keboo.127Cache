@@ -688,6 +688,13 @@ public class PackageRewriteFeedTests
         await using var app = await StartFeedAsync(fixture, github, new CollectingLogger<PackageCache>(), [3_000_000_000]);
         const string earlier = "1.2.0-beta.3.pr.755.run.0.0.0.3.0.0.0.attempt.1.artifact.200";
         const string later = "1.2.0-beta.3.pr.755.run.0.0.0.10.0.0.0.attempt.1.artifact.200";
+        using var httpClient = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
+        using var registration = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(
+            httpClient, app.Services.GetRequiredService<PackageCatalog>(), "registration/acme.core/index.json"));
+        var registeredVersions = registration.RootElement.GetProperty("items").EnumerateArray()
+            .SelectMany(page => page.GetProperty("items").EnumerateArray())
+            .Select(item => item.GetProperty("catalogEntry").GetProperty("version").GetString()!).ToArray();
+        await Assert.That(registeredVersions).IsEquivalentTo([earlier, later]);
 
         var source = Repository.Factory.GetCoreV3(new PackageSource(app.Urls.Single() + "/v3/index.json")
         {
