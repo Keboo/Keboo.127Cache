@@ -1531,6 +1531,8 @@ public sealed class OfflineFeedTests : IDisposable
         _github.FailDownloads = true;
         await using var offline = await StartAsync();
         await Assert.That(await SingleVersionAsync(offline.Client, "alpha")).IsEqualTo(version);
+        // A published package and degraded health can precede completion of the startup refresh.
+        await offline.App.Services.GetRequiredService<PackageCatalog>().WaitForStartupAsync(CancellationToken.None);
         using (var health = await GetJsonAsync(offline.Client, "/health"))
             await Assert.That(health.RootElement.GetProperty("error").GetString()!).Contains("original files were preserved");
         await Assert.That(await File.ReadAllTextAsync(catalogPath)).IsEqualTo(incompleteCatalog);
@@ -1539,10 +1541,81 @@ public sealed class OfflineFeedTests : IDisposable
         await File.WriteAllBytesAsync(catalogPath, catalog);
         await File.WriteAllBytesAsync(RunsPath, runs);
         _github.DiscoveryError = null;
-        await offline.App.Services.GetRequiredService<IManagementService>().RefreshAsync();
+        var refresh = await offline.App.Services.GetRequiredService<IManagementService>().RefreshAsync();
+        await Assert.That(refresh.Succeeded).IsTrue();
+        await Assert.That(refresh.Sources.Single().Coalesced).IsFalse();
         await Assert.That(await SingleVersionAsync(offline.Client, "alpha")).IsEqualTo(version);
         using var recovered = await GetJsonAsync(offline.Client, "/health");
         await Assert.That(recovered.RootElement.GetProperty("status").GetString()).IsEqualTo("ok");
+    }
+
+    [Test]
+    public async Task RefreshDuringCorruptMetadataStartupCoalescesWithFailedAttempt()
+    {
+        _github.Runs = [_github.AddBuild(100, 1, "Alpha")];
+        _github.OpenPullRequests = [new(1)];
+        string version;
+        await using (var online = await StartAsync())
+            version = await RetryVersionAsync(online.Client, "alpha");
+        var catalogPath = Path.Combine(CacheDirectory, "catalog.json");
+        var catalogBytes = await File.ReadAllBytesAsync(catalogPath);
+        var runsBytes = await File.ReadAllBytesAsync(RunsPath);
+        await File.WriteAllTextAsync(catalogPath, """{"repository":"fixture/project","builds":[{"runId":100}]}""");
+        await File.WriteAllTextAsync(RunsPath, "{broken-runs");
+
+        var failureEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseFailure = new ManualResetEventSlim();
+        SemaphoreSlim? discoveryGate = null;
+        var gateHeld = false;
+        // Suspend discovery before metadata validation so the forced refresh is registered before its failure is logged.
+        await using var offline = await StartAsync(
+            beforeStart: catalog =>
+            {
+                discoveryGate = (SemaphoreSlim)typeof(SourceCatalog).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(catalog.Sources.Single())!;
+                discoveryGate.Wait();
+                gateHeld = true;
+            },
+            onLog: message =>
+            {
+                if (!message.StartsWith("Catalog discovery failed:", StringComparison.Ordinal)) return;
+                failureEntered.TrySetResult();
+                if (!releaseFailure.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Test did not release the failed discovery.");
+            });
+        try
+        {
+            discoveryGate!.Release();
+            gateHeld = false;
+            await failureEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.That(await SingleVersionAsync(offline.Client, "alpha")).IsEqualTo(version);
+            using (var health = await GetJsonAsync(offline.Client, "/health"))
+                await Assert.That(health.RootElement.GetProperty("error").GetString()!).Contains("original files were preserved");
+            await File.WriteAllBytesAsync(catalogPath, catalogBytes);
+            await File.WriteAllBytesAsync(RunsPath, runsBytes);
+
+            var premature = offline.App.Services.GetRequiredService<IManagementService>().RefreshAsync();
+            releaseFailure.Set();
+            var failed = await premature;
+            await Assert.That(failed.Succeeded).IsFalse();
+            await Assert.That(failed.Sources.Single().Coalesced).IsTrue();
+            await Assert.That(failed.Sources.Single().Error!).Contains("original files were preserved");
+            using (var health = await GetJsonAsync(offline.Client, "/health"))
+                await Assert.That(health.RootElement.GetProperty("status").GetString()).IsEqualTo("degraded");
+
+            await offline.App.Services.GetRequiredService<PackageCatalog>().WaitForStartupAsync(CancellationToken.None);
+            var recovery = await offline.App.Services.GetRequiredService<IManagementService>().RefreshAsync();
+            await Assert.That(recovery.Succeeded).IsTrue();
+            await Assert.That(recovery.Sources.Single().Coalesced).IsFalse();
+            using var recovered = await GetJsonAsync(offline.Client, "/health");
+            await Assert.That(recovered.RootElement.GetProperty("status").GetString()).IsEqualTo("ok");
+            await Assert.That(await SingleVersionAsync(offline.Client, "alpha")).IsEqualTo(version);
+        }
+        finally
+        {
+            if (gateHeld) discoveryGate!.Release();
+            releaseFailure.Set();
+        }
     }
 
     [Test]
@@ -1797,7 +1870,8 @@ public sealed class OfflineFeedTests : IDisposable
 
     private async Task<TestServer> StartAsync(int[]? pullRequests = null, long[]? runIds = null,
         int runLimit = 100, string workflow = "build.yml", string repository = "fixture/project",
-        Action<string>? onRequestCompleted = null, TimeProvider? timeProvider = null)
+        Action<string>? onRequestCompleted = null, TimeProvider? timeProvider = null,
+        Action<PackageCatalog>? beforeStart = null, Action<string>? onLog = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -1814,7 +1888,7 @@ public sealed class OfflineFeedTests : IDisposable
             ["Proxy:Workflow"] = workflow,
         };
         builder.Configuration.AddInMemoryCollection(settings);
-        var logs = new CaptureLogs();
+        var logs = new CaptureLogs(onLog);
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logs);
         builder.Services.AddProxy(builder.Configuration);
@@ -1836,6 +1910,7 @@ public sealed class OfflineFeedTests : IDisposable
         app.MapProxy();
         try
         {
+            beforeStart?.Invoke(app.Services.GetRequiredService<PackageCatalog>());
             await app.StartAsync();
             var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
             var address = addresses.Single();
@@ -2092,20 +2167,22 @@ public sealed class OfflineFeedTests : IDisposable
         }
     }
 
-    private sealed class CaptureLogs : ILoggerProvider
+    private sealed class CaptureLogs(Action<string>? onLog = null) : ILoggerProvider
     {
         public ConcurrentQueue<string> Messages { get; } = new();
-        public ILogger CreateLogger(string categoryName) => new Sink(Messages);
+        public ILogger CreateLogger(string categoryName) => new Sink(Messages, onLog);
         public void Dispose() { }
 
-        private sealed class Sink(ConcurrentQueue<string> messages) : ILogger
+        private sealed class Sink(ConcurrentQueue<string> messages, Action<string>? onLog) : ILogger
         {
             public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
             public bool IsEnabled(LogLevel logLevel) => true;
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
                 Func<TState, Exception?, string> formatter)
             {
-                messages.Enqueue(formatter(state, exception));
+                var message = formatter(state, exception);
+                messages.Enqueue(message);
+                onLog?.Invoke(message);
                 if (exception is not null) messages.Enqueue(exception.ToString());
             }
         }
