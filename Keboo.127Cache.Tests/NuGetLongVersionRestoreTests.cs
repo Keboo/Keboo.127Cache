@@ -186,8 +186,8 @@ public class NuGetLongVersionRestoreTests
 
     [Test]
     [Category("EndToEnd")]
-    [Arguments("1.2.0", "1.2.0-pr.755.run.*")]
-    [Arguments("1.2.0-beta.3", "1.2.0-beta.3.pr.755.run.*")]
+    [Arguments("1.3.67", "1.3.67-pr.755.*")]
+    [Arguments("1.2.0-beta.3", "1.2.0-beta.3.pr.755.*")]
     public async Task RealNuGetFloatingRestoreSelectsTheNewestLargeRun(string original, string floatingRange)
     {
         using var fixture = new PackageRewriteFixture();
@@ -201,6 +201,14 @@ public class NuGetLongVersionRestoreTests
             new CollectingLogger<PackageCache>(), [3_000_000_000]);
         var earlier = PackageRewriter.VersionFor(original, 755, 3_000_000_000, 1, 200);
         var later = PackageRewriter.VersionFor(original, 755, 10_000_000_000, 1, 200);
+
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
+        using var index = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(
+            client, app.Services.GetRequiredService<PackageCatalog>(), "flat/acme.core/index.json"));
+        var availableVersions = index.RootElement.GetProperty("versions")
+            .EnumerateArray().Select(x => x.GetString()!).ToArray();
+        await Assert.That(availableVersions).Contains(earlier);
+        await Assert.That(availableVersions).Contains(later);
 
         var result = await RestoreAsync(fixture.DirectoryPath, app.Urls.Single() + "/v3/index.json",
             "Acme.Core", floatingRange, exact: false);
