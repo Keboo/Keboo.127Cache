@@ -188,10 +188,10 @@ public class NuGetLongVersionRestoreTests
     [Category("EndToEnd")]
     [Arguments("1.3.67", "1.3.67-pr.755.*")]
     [Arguments("1.2.0-beta.3", "1.2.0-beta.3.pr.755.*")]
-    public async Task RealNuGetFloatingRestoreSelectsTheNewestLargeRun(string original, string floatingRange)
+    public async Task RealNuGetFloatingRestoreSelectsTheNewestLargeRun(string originalVersion, string floatingRange)
     {
         using var fixture = new PackageRewriteFixture();
-        var github = await fixture.CreateGitHubAsync(coreVersion: original);
+        var github = await fixture.CreateGitHubAsync(coreVersion: originalVersion);
         github.Runs =
         [
             new(3_000_000_000, 1, "old", "completed", "success", "pull_request", [new(755)]),
@@ -199,8 +199,8 @@ public class NuGetLongVersionRestoreTests
         ];
         await using var app = await PackageRewriteFeedTests.StartFeedAsync(fixture, github,
             new CollectingLogger<PackageCache>(), [3_000_000_000]);
-        var earlier = PackageRewriter.VersionFor(original, 755, 3_000_000_000, 1, 200);
-        var later = PackageRewriter.VersionFor(original, 755, 10_000_000_000, 1, 200);
+        var earlier = PackageRewriter.VersionFor(originalVersion, 755, 3_000_000_000, 1, 200);
+        var later = PackageRewriter.VersionFor(originalVersion, 755, 10_000_000_000, 1, 200);
 
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
         using var index = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(
