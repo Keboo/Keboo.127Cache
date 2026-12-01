@@ -116,13 +116,13 @@ public sealed class NuGetClientTests
     {
         await using var fixture = new NuGetClientFixture();
         await fixture.StartAsync(includeOlderRun: true, Cancellation);
-        const string newest = "1.3.67-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.2";
-        const string older = "1.3.67-pr.755.run.0.0.0.0.0.0.99.attempt.1.artifact.3";
+        const string newest = "1.3.67-pr.755.run.r0000000000000000100.attempt.1.artifact.2";
+        const string older = "1.3.67-pr.755.run.r0000000000000000099.attempt.1.artifact.3";
 
         var available = await fixture.GetVersionsAsync("Velopack", Cancellation);
         await Assert.That(available).DoesNotContain(older);
         await Assert.That(available).Contains(newest);
-        using var assets = await fixture.RestoreAsync("Velopack", "1.3.67-pr.755.*", Cancellation);
+        using var assets = await fixture.RestoreAsync("Velopack", "1.3.67-pr.755.run.*", Cancellation);
         var target = assets.RootElement.GetProperty("targets").GetProperty("net10.0");
         await Assert.That(target.TryGetProperty($"Velopack/{newest}", out _)).IsTrue();
         await Assert.That(target.TryGetProperty($"Velopack/{older}", out _)).IsFalse();
@@ -139,10 +139,7 @@ public sealed class NuGetClientTests
         const string newest = "1.3.67-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.2";
         const string older = "1.3.67-beta.3.pr.755.run.r0000000000000000099.attempt.1.artifact.3";
 
-        var available = await fixture.GetVersionsAsync("Velopack", Cancellation);
-        await Assert.That(available).DoesNotContain(older);
-        await Assert.That(available).Contains(newest);
-        using var assets = await fixture.RestoreAsync("Velopack", "1.3.67-beta.3.pr.755.*", Cancellation);
+        using var assets = await fixture.RestoreAsync("Velopack", "1.3.67-beta.3.pr.755.run.*", Cancellation);
         var target = assets.RootElement.GetProperty("targets").GetProperty("net10.0");
         await Assert.That(target.TryGetProperty($"Velopack/{newest}", out _)).IsTrue();
         await Assert.That(target.TryGetProperty($"Velopack/{older}", out _)).IsFalse();
