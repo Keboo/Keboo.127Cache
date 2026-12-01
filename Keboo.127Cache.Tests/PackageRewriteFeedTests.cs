@@ -802,25 +802,26 @@ public class PackageRewriteFeedTests
 
         await using var app = await StartFeedAsync(fixture, github, new CollectingLogger<PackageCache>(), runIds: [101], pullRequests: [756]);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
-        var path = await app.Services.GetRequiredService<PackageCatalog>().GetPackageCache().GetAsync("Acme.Core", outOfScope, CancellationToken.None);
+        var catalog = app.Services.GetRequiredService<PackageCatalog>();
+        var path = await catalog.GetPackageCache().GetAsync("Acme.Core", outOfScope, CancellationToken.None);
         await Assert.That(File.Exists(path)).IsTrue();
 
-        using (var builds = JsonDocument.Parse(await client.GetStringAsync("builds")))
+        using (var builds = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(client, catalog, "builds")))
             await Assert.That(string.Join(",", builds.RootElement.EnumerateArray()
                 .Select(x => x.GetProperty("runId").GetInt64()))).IsEqualTo("");
-        using (var packages = await client.GetAsync("flat/acme.core/index.json"))
+        using (var packages = await CatalogTestSynchronization.GetWhenSettledAsync(client, catalog, "flat/acme.core/index.json"))
             await Assert.That(packages.StatusCode).IsEqualTo(System.Net.HttpStatusCode.NotFound);
 
         File.Copy(Path.Combine(cacheDirectory, "artifacts", "200.zip"), Path.Combine(cacheDirectory, "artifacts", "300.zip"));
         var refresh = await app.Services.GetRequiredService<IManagementService>().RefreshAsync();
         await Assert.That(refresh.Succeeded).IsTrue();
 
-        using (var builds = JsonDocument.Parse(await client.GetStringAsync("builds")))
+        using (var builds = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(client, catalog, "builds")))
         {
             var buildIds = builds.RootElement.EnumerateArray().Select(x => x.GetProperty("runId").GetInt64()).ToArray();
             await Assert.That(string.Join(",", buildIds)).IsEqualTo("101");
         }
-        using (var packages = JsonDocument.Parse(await client.GetStringAsync("flat/acme.core/index.json")))
+        using (var packages = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(client, catalog, "flat/acme.core/index.json")))
             await Assert.That(packages.RootElement.GetProperty("versions")[0].GetString()).IsEqualTo(pinnedUnavailable.Version);
     }
 
