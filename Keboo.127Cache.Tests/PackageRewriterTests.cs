@@ -10,16 +10,16 @@ namespace Keboo.LocalCache.Tests;
 public class PackageRewriterTests
 {
     [Test]
-    [Arguments("1.2.0", "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.0+sha", "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.0-beta.3", "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.0-beta.3+sha", "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.0-RC.1+sha", "1.2.0-RC.1.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.0-alpha-beta", "1.2.0-alpha-beta.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.3.67-gabcdef0+metadata", "1.3.67-gabcdef0.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.3.4", "1.2.3.4-pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.3.4-rc.1+sha", "1.2.3.4-rc.1.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
-    [Arguments("1.2.3.0-rc.1", "1.2.3-rc.1.pr.755.run.r0000000000000000100.attempt.1.artifact.200")]
+    [Arguments("1.2.0", "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.0+sha", "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.0-beta.3", "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.0-beta.3+sha", "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.0-RC.1+sha", "1.2.0-RC.1.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.0-alpha-beta", "1.2.0-alpha-beta.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.3.67-gabcdef0+metadata", "1.3.67-gabcdef0.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.3.4", "1.2.3.4-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.3.4-rc.1+sha", "1.2.3.4-rc.1.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
+    [Arguments("1.2.3.0-rc.1", "1.2.3-rc.1.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")]
     public async Task VersionGoldenCasesAreNormalizedAndParsable(string original, string expected)
     {
         var actual = PackageRewriter.VersionFor(original, 755, 100, 1, 200);
@@ -49,6 +49,21 @@ public class PackageRewriterTests
         await Assert.That(versions.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(versions.Length);
         await Assert.That(VersionComparer.VersionRelease.Compare(NuGetVersion.Parse(versions[0]), NuGetVersion.Parse(versions[1])) < 0).IsTrue();
         await Assert.That(VersionComparer.VersionRelease.Compare(NuGetVersion.Parse(versions[1]), NuGetVersion.Parse(versions[2])) < 0).IsTrue();
+    }
+
+    [Test]
+    public async Task LargeRunNumbersUseFixedNumericNuGetPrereleaseComponents()
+    {
+        var earlier = PackageRewriter.VersionFor("1.2.0", 755, 3_000_000_000, 1, 200);
+        var later = PackageRewriter.VersionFor("1.2.0", 755, 10_000_000_000, 1, 200);
+
+        await Assert.That(earlier).IsEqualTo("1.2.0-pr.755.run.0.0.0.3.0.0.0.attempt.1.artifact.200");
+        await Assert.That(later).IsEqualTo("1.2.0-pr.755.run.0.0.0.10.0.0.0.attempt.1.artifact.200");
+        await Assert.That(VersionComparer.VersionRelease.Compare(NuGetVersion.Parse(earlier), NuGetVersion.Parse(later)) < 0)
+            .IsTrue();
+        var maxVersion = PackageRewriter.VersionFor("1.2.0", 755, long.MaxValue, 1, 200);
+        await Assert.That(maxVersion).IsEqualTo("1.2.0-pr.755.run.9.223.372.36.854.775.807.attempt.1.artifact.200");
+        await Assert.That(NuGetVersion.Parse(maxVersion).ToNormalizedString()).IsEqualTo(maxVersion);
     }
 
     [Test]
@@ -179,7 +194,7 @@ public class PackageRewriterTests
         var destination = Path.Combine(fixture.DirectoryPath, "wrong-output.nupkg");
 
         await Assert.That(async () => await PackageRewriter.RewriteAsync(source, destination, "Other", "1.2.0-beta.3",
-            "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200")).ThrowsExactly<InvalidDataException>();
+            "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200")).ThrowsExactly<InvalidDataException>();
         await Assert.That(File.Exists(destination)).IsFalse();
     }
 }

@@ -89,7 +89,7 @@ public sealed class ProxyTests : IAsyncDisposable
     public async Task VersionsAreDistinctNormalizedPrereleases()
     {
         var first = PackageRewriter.VersionFor("1.3.67-gabcdef0+metadata", 755, 100, 1, 200);
-        await Assert.That(first).IsEqualTo("1.3.67-gabcdef0.pr.755.run.r0000000000000000100.attempt.1.artifact.200");
+        await Assert.That(first).IsEqualTo("1.3.67-gabcdef0.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200");
         await Assert.That(NuGetVersion.Parse(first).ToNormalizedString()).IsEqualTo(first);
         await Assert.That(PackageRewriter.VersionFor("1.3.67-gabcdef0", 755, 100, 1, 200)).IsEqualTo(first);
         await Assert.That(PackageRewriter.VersionFor("1.3.67-gabcdef0", 755, 100, 2, 201)).IsNotEqualTo(first);

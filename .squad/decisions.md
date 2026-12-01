@@ -190,3 +190,10 @@ All test projects use **TUnit** (central version 1.64.13). Keboo.127Cache.Proxy.
 - All meaningful changes require team consensus
 - Document architectural decisions here
 - Keep history focused on work, decisions focused on direction
+
+### 2026-11-30: Sortable rewritten versions authorized
+
+#### 2026-11-30T15:34:48.229-08:00: Owner decision
+**By:** Kevin Bost (via Copilot)
+**What:** Authorizes changing the public rewritten-version encoding so NuGet clients select the newest run through floating ranges, including large run numbers. This supersedes D5's requirement to retain the previous run-token shape. Preserve original prerelease labels, SemVer 2/NuGet compatibility, and artifact uniqueness; bump the cache schema so old rewritten packages are regenerated. Lead may choose the concrete sortable encoding for this revision.
+**Why:** Real NuGet clients selected run 3,000,000,000 ahead of 10,000,000,000 with the previous encoding; exact pins do not satisfy the accepted floating-version criterion.

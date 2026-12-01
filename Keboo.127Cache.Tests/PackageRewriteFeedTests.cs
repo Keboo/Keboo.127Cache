@@ -40,9 +40,9 @@ public class PackageRewriteFeedTests
         var logger = new CollectingLogger<PackageCache>();
         await using var app = await StartFeedAsync(fixture, github, logger);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
-        const string coreVersion = "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200";
-        const string widgetVersion = "2.0.0-rc.1.pr.755.run.r0000000000000000100.attempt.1.artifact.200";
-        const string emptyVersion = "1.2.3.4-pr.755.run.r0000000000000000100.attempt.1.artifact.200";
+        const string coreVersion = "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
+        const string widgetVersion = "2.0.0-rc.1.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
+        const string emptyVersion = "1.2.3.4-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
 
         using (var index = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(
             client, app.Services.GetRequiredService<PackageCatalog>(), "flat/acme.core/index.json")))
@@ -153,7 +153,7 @@ public class PackageRewriteFeedTests
         var options = new ProxyOptions { Repository = "fixture/project", CacheDirectory = Path.Combine(fixture.DirectoryPath, "cache"), PullRequests = [755] };
         github.SeedRawCache(options.CacheDirectory);
         github.FailDownloads = true;
-        var legacyVersion = "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200";
+        var legacyVersion = "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
         var expiredPackages = github.Packages with { Expired = true };
         var expiredVersion = github.Version with { Expired = true };
         var legacyBuild = new BuildEntry(100, 1, 755, "head", "1.2.0-beta.3", legacyVersion, expiredPackages, expiredVersion);
@@ -177,7 +177,7 @@ public class PackageRewriteFeedTests
         await using var catalog = new PackageCatalog(Options.Create(options), github, memory, artifacts, packages);
         var build = (await CatalogTestSynchronization.WhenSettledAsync(catalog,
             () => catalog.GetBuildsAsync(CancellationToken.None))).Single();
-        const string expected = "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200";
+        const string expected = "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
         await Assert.That(build.Version).IsEqualTo(expected);
         var inventory = await packages.GetPackagesAsync(build, CancellationToken.None);
         await Assert.That(inventory.Length).IsEqualTo(3);
@@ -212,7 +212,7 @@ public class PackageRewriteFeedTests
         using var fixture = new PackageRewriteFixture();
         var github = await fixture.CreateGitHubAsync();
         var options = new ProxyOptions { Repository = "fixture/project", CacheDirectory = Path.Combine(fixture.DirectoryPath, "cache") };
-        var legacyVersion = "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200";
+        var legacyVersion = "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
         var build = new BuildEntry(100, 1, 755, "head", "1.2.0-beta.3", legacyVersion,
             github.Packages with { Expired = true }, github.Version);
         var oldDirectory = Path.Combine(options.CacheDirectory, "packages", "discovered", "755.100.1.200");
@@ -242,9 +242,9 @@ public class PackageRewriteFeedTests
         github.FailDownloads = true;
         var unavailableArtifact = github.Packages with { Id = 300, Expired = true };
         var unavailable = new BuildEntry(99, 1, 755, "old", "1.2.0-beta.3",
-            "1.2.0-pr.755.run.r0000000000000000099.attempt.1.artifact.300", unavailableArtifact, github.Version);
+            "1.2.0-pr.755.run.0.0.0.0.0.0.99.attempt.1.artifact.300", unavailableArtifact, github.Version);
         var healthy = new BuildEntry(100, 1, 755, "head", "1.2.0-beta.3",
-            "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200", github.Packages, github.Version);
+            "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200", github.Packages, github.Version);
         var runs = new[] { unavailable, healthy }.Select(x =>
             new RunArtifacts(x.RunId, x.Attempt, x.PullRequest, x.HeadSha, x.Packages, x.VersionArtifact, WorkflowVerified: true)).ToList();
         await JsonSettings.WriteAtomicAsync(Path.Combine(cacheDirectory, "runs.json"),
@@ -272,7 +272,7 @@ public class PackageRewriteFeedTests
                 client, app.Services.GetRequiredService<PackageCatalog>(), "flat/acme.core/index.json"));
             var versions = index.RootElement.GetProperty("versions").EnumerateArray().Select(x => x.GetString()).ToArray();
             await Assert.That(versions.Length).IsEqualTo(1);
-            await Assert.That(versions[0]).IsEqualTo("1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200");
+            await Assert.That(versions[0]).IsEqualTo("1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200");
             var bytes = await client.GetByteArrayAsync($"flat/acme.core/{versions[0]}/acme.core.{versions[0]}.nupkg");
             using var reader = new PackageArchiveReader(new MemoryStream(bytes));
             await Assert.That(reader.GetIdentity().Version.ToNormalizedString()).IsEqualTo(versions[0]);
@@ -301,7 +301,7 @@ public class PackageRewriteFeedTests
             using var recovered = JsonDocument.Parse(await client.GetStringAsync("flat/acme.core/index.json"));
             var versions = recovered.RootElement.GetProperty("versions").EnumerateArray().Select(x => x.GetString()).ToArray();
             await Assert.That(string.Join(",", versions)).IsEqualTo(
-                "1.2.0-beta.3.pr.755.run.r0000000000000000099.attempt.1.artifact.300,1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200");
+                "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.99.attempt.1.artifact.300,1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200");
             var bytes = await client.GetByteArrayAsync($"flat/acme.core/{versions[0]}/acme.core.{versions[0]}.nupkg");
             using var reader = new PackageArchiveReader(new MemoryStream(bytes));
             await Assert.That(reader.GetIdentity().Version.ToNormalizedString()).IsEqualTo(versions[0]);
@@ -326,9 +326,9 @@ public class PackageRewriteFeedTests
         github.FailDownloads = true;
         var closedArtifact = github.Packages with { Id = 300, Expired = true };
         var open = new BuildEntry(100, 1, 755, "open", "1.2.0-beta.3",
-            "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200", github.Packages, github.Version);
+            "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200", github.Packages, github.Version);
         var closed = new BuildEntry(99, 1, 756, "closed", "1.2.0-beta.3",
-            "1.2.0-pr.756.run.r0000000000000000099.attempt.1.artifact.300", closedArtifact, github.Version);
+            "1.2.0-pr.756.run.0.0.0.0.0.0.99.attempt.1.artifact.300", closedArtifact, github.Version);
         var runs = new[] { open, closed }.Select(x =>
             new RunArtifacts(x.RunId, x.Attempt, x.PullRequest, x.HeadSha, x.Packages, x.VersionArtifact, WorkflowVerified: true)).ToList();
         await JsonSettings.WriteAtomicAsync(Path.Combine(options.CacheDirectory, "runs.json"),
@@ -358,7 +358,7 @@ public class PackageRewriteFeedTests
         var saved = JsonSerializer.Deserialize<CatalogFile>(await File.ReadAllTextAsync(catalogPath), JsonSettings.Options)!;
         await Assert.That(saved.SchemaVersion).IsEqualTo(CacheSchema.Version);
         await Assert.That(saved.Builds.Single(x => x.PullRequest == 756).Version)
-            .IsEqualTo("1.2.0-beta.3.pr.756.run.r0000000000000000099.attempt.1.artifact.300");
+            .IsEqualTo("1.2.0-beta.3.pr.756.run.0.0.0.0.0.0.99.attempt.1.artifact.300");
         await Assert.That(File.Exists(Path.Combine(options.CacheDirectory, "packages", "discovered",
             $"v{CacheSchema.Version}", "756.99.1.300", "packages.json"))).IsTrue();
         await Assert.That(github.Downloads).IsEqualTo(0);
@@ -368,7 +368,7 @@ public class PackageRewriteFeedTests
     public async Task LongPrereleaseUsesAFileSystemSafeCacheNameWithoutChangingThePublicVersion()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 163);
+        var original = "1.2.0-preview." + new string('a', 168);
         var github = await fixture.CreateGitHubAsync(coreVersion: original);
         await using var app = await StartFeedAsync(fixture, github, new CollectingLogger<PackageCache>());
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
@@ -409,7 +409,7 @@ public class PackageRewriteFeedTests
         github.SeedRawCache(options.CacheDirectory);
         github.FailDownloads = true;
         var build = new BuildEntry(100, 1, 755, "head", "1.2.0-beta.3",
-            "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200", github.Packages, github.Version);
+            "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200", github.Packages, github.Version);
         var catalogPath = Path.Combine(options.CacheDirectory, "catalog.json");
         await JsonSettings.WriteAtomicAsync(catalogPath, new { options.Repository, Builds = new[] { build } }, CancellationToken.None);
         var originalCatalog = await File.ReadAllTextAsync(catalogPath);
@@ -418,7 +418,7 @@ public class PackageRewriteFeedTests
         var inventoryPath = Path.Combine(incompleteDirectory, "packages.json");
         await JsonSettings.WriteAtomicAsync(inventoryPath,
             new[] { new CachedPackage("Acme.Core", "1.2.0-beta.3",
-                "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200") }, CancellationToken.None);
+                "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200") }, CancellationToken.None);
         var inventory = await File.ReadAllTextAsync(inventoryPath);
         using var memory = new MemoryCache(new MemoryCacheOptions());
         var artifacts = new ArtifactCache(Options.Create(options), github);
@@ -449,7 +449,7 @@ public class PackageRewriteFeedTests
         github.SeedRawCache(options.CacheDirectory);
         github.FailDownloads = true;
         var build = new BuildEntry(100, 1, 755, "head", "1.2.0-beta.3",
-            "1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200", github.Packages, github.Version);
+            "1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200", github.Packages, github.Version);
         var catalogPath = Path.Combine(options.CacheDirectory, "catalog.json");
         await JsonSettings.WriteAtomicAsync(catalogPath, new { options.Repository, Builds = new[] { build } }, CancellationToken.None);
         var originalCatalog = await File.ReadAllTextAsync(catalogPath);
@@ -651,8 +651,8 @@ public class PackageRewriteFeedTests
         var logger = new CollectingLogger<PackageCache>();
         await using var app = await StartFeedAsync(fixture, github, logger, [3_000_000_000]);
         using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
-        const string earlier = "1.2.0-beta.3.pr.755.run.r0000000003000000000.attempt.1.artifact.200";
-        const string later = "1.2.0-beta.3.pr.755.run.r0000000010000000000.attempt.1.artifact.200";
+        const string earlier = "1.2.0-beta.3.pr.755.run.0.0.0.3.0.0.0.attempt.1.artifact.200";
+        const string later = "1.2.0-beta.3.pr.755.run.0.0.0.10.0.0.0.attempt.1.artifact.200";
 
         using (var versions = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(
             client, app.Services.GetRequiredService<PackageCatalog>(), "flat/acme.core/index.json")))
@@ -686,8 +686,8 @@ public class PackageRewriteFeedTests
             new(10_000_000_000, 1, "new", "completed", "success", "pull_request", [new(755)])
         ];
         await using var app = await StartFeedAsync(fixture, github, new CollectingLogger<PackageCache>(), [3_000_000_000]);
-        const string earlier = "1.2.0-beta.3.pr.755.run.r0000000003000000000.attempt.1.artifact.200";
-        const string later = "1.2.0-beta.3.pr.755.run.r0000000010000000000.attempt.1.artifact.200";
+        const string earlier = "1.2.0-beta.3.pr.755.run.0.0.0.3.0.0.0.attempt.1.artifact.200";
+        const string later = "1.2.0-beta.3.pr.755.run.0.0.0.10.0.0.0.attempt.1.artifact.200";
 
         var source = Repository.Factory.GetCoreV3(new PackageSource(app.Urls.Single() + "/v3/index.json")
         {
@@ -715,7 +715,7 @@ public class PackageRewriteFeedTests
         var available = (await resource.ResolvePackages("Acme.Core", NuGetFramework.ParseFolder("net8.0"),
             context, NuGet.Common.NullLogger.Instance, CancellationToken.None)).Select(x => x.Version).ToArray();
         await Assert.That(available.Length).IsEqualTo(2);
-        var floating = VersionRange.Parse("1.2.0-beta.3.pr.755.run.r*").FindBestMatch(available);
+        var floating = VersionRange.Parse("1.2.0-beta.3.pr.755.run.*").FindBestMatch(available);
         await Assert.That(floating!.ToNormalizedString()).IsEqualTo(later);
     }
 
@@ -734,8 +734,8 @@ public class PackageRewriteFeedTests
             client, app.Services.GetRequiredService<PackageCatalog>(), "registration/acme.core/index.json"));
         await Assert.That(registration.RootElement.GetProperty("count").GetInt32()).IsEqualTo(1);
         var page = registration.RootElement.GetProperty("items")[0];
-        await Assert.That(page.GetProperty("lower").GetString()).IsEqualTo("1.2.0-beta.3.pr.755.run.r0000000000000000009.attempt.1.artifact.200");
-        await Assert.That(page.GetProperty("upper").GetString()).IsEqualTo("1.2.0-beta.3.pr.755.run.r0000000000000000010.attempt.1.artifact.200");
+        await Assert.That(page.GetProperty("lower").GetString()).IsEqualTo("1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.9.attempt.1.artifact.200");
+        await Assert.That(page.GetProperty("upper").GetString()).IsEqualTo("1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.10.attempt.1.artifact.200");
         await Assert.That(page.GetProperty("items").GetArrayLength()).IsEqualTo(2);
     }
 

@@ -21,7 +21,7 @@ public class NuGetLongVersionRestoreTests
     public async Task RealNuGetRestoreSucceedsAtTheSafeLongFilenameBoundary()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 163);
+        var original = "1.2.0-preview." + new string('a', 168);
         var github = await fixture.CreateGitHubAsync(coreVersion: original);
         var version = PackageRewriter.VersionFor(original, 755, 100, 1, 200);
         await Assert.That(NuGetVersion.TryParse(version, out _)).IsTrue();
@@ -44,7 +44,7 @@ public class NuGetLongVersionRestoreTests
     public async Task RealNuGetRestoreExposesAnOverlongClientCacheComponent()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 164);
+        var original = "1.2.0-preview." + new string('a', 169);
         var version = PackageRewriter.VersionFor(original, 755, 100, 1, 200);
         await Assert.That(NuGetVersion.TryParse(version, out _)).IsTrue();
         await Assert.That($"acme.core.{version}.nupkg.sha512".Length).IsEqualTo(256);
@@ -76,7 +76,7 @@ public class NuGetLongVersionRestoreTests
     public async Task OverlongBuildIsIsolatedAndAHealthyBuildStillRestores()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 164);
+        var original = "1.2.0-preview." + new string('a', 169);
         var github = await fixture.CreateGitHubAsync(coreVersion: original);
         var cache = Path.Combine(fixture.DirectoryPath, "cache", "sources", "project");
         github.SeedRawCache(cache);
@@ -186,10 +186,12 @@ public class NuGetLongVersionRestoreTests
 
     [Test]
     [Category("EndToEnd")]
-    public async Task RealNuGetFloatingRestoreSelectsTheNewestLargeRunWithRunTokens()
+    [Arguments("1.2.0", "1.2.0-pr.755.run.*")]
+    [Arguments("1.2.0-beta.3", "1.2.0-beta.3.pr.755.run.*")]
+    public async Task RealNuGetFloatingRestoreSelectsTheNewestLargeRun(string original, string floatingRange)
     {
         using var fixture = new PackageRewriteFixture();
-        var github = await fixture.CreateGitHubAsync();
+        var github = await fixture.CreateGitHubAsync(coreVersion: original);
         github.Runs =
         [
             new(3_000_000_000, 1, "old", "completed", "success", "pull_request", [new(755)]),
@@ -197,17 +199,19 @@ public class NuGetLongVersionRestoreTests
         ];
         await using var app = await PackageRewriteFeedTests.StartFeedAsync(fixture, github,
             new CollectingLogger<PackageCache>(), [3_000_000_000]);
-        var earlier = PackageRewriter.VersionFor("1.2.0-beta.3", 755, 3_000_000_000, 1, 200);
-        var later = PackageRewriter.VersionFor("1.2.0-beta.3", 755, 10_000_000_000, 1, 200);
+        var earlier = PackageRewriter.VersionFor(original, 755, 3_000_000_000, 1, 200);
+        var later = PackageRewriter.VersionFor(original, 755, 10_000_000_000, 1, 200);
 
         var result = await RestoreAsync(fixture.DirectoryPath, app.Urls.Single() + "/v3/index.json",
-            "Acme.Core", "1.2.0-beta.3.pr.755.run.r*", exact: false);
+            "Acme.Core", floatingRange, exact: false);
 
         if (result.ExitCode != 0) throw new InvalidOperationException($"Floating dotnet restore failed:\n{result.Output}");
         using var assets = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(result.ProjectDirectory, "obj", "project.assets.json")));
         var libraries = assets.RootElement.GetProperty("libraries");
+        var selected = libraries.EnumerateObject().Select(x => x.Name)
+            .Single(name => name.StartsWith("Acme.Core/", StringComparison.Ordinal)).Split('/')[1];
         await Assert.That(libraries.TryGetProperty($"Acme.Core/{earlier}", out _)).IsFalse();
-        await Assert.That(libraries.TryGetProperty($"Acme.Core/{later}", out _)).IsTrue();
+        await Assert.That(selected).IsEqualTo(later);
     }
 
     private sealed class DownloadCounter

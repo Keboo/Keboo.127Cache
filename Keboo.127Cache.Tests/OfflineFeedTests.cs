@@ -483,8 +483,8 @@ public sealed class OfflineFeedTests : IDisposable
         var versions = json.RootElement.GetProperty("versions").EnumerateArray().Select(x => x.GetString()!).ToArray();
         await Assert.That(versions).IsEquivalentTo(new[]
         {
-            "1.3.67-gabcdef0.pr.755.run.r0000000000000000099.attempt.1.artifact.3",
-            "1.3.67-gabcdef0.pr.755.run.r0000000000000000100.attempt.1.artifact.2"
+            "1.3.67-gabcdef0.pr.755.run.0.0.0.0.0.0.99.attempt.1.artifact.3",
+            "1.3.67-gabcdef0.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.2"
         });
         foreach (var version in versions)
         {
@@ -528,7 +528,7 @@ public sealed class OfflineFeedTests : IDisposable
         {
             var versions = await RetryVersionsAsync(online.Client, "alpha");
             await Assert.That(versions.Length).IsEqualTo(2);
-            oldVersion = versions.Single(x => x.Contains(".run.r0000000000000000100.", StringComparison.Ordinal));
+            oldVersion = versions.Single(x => x.Contains(".run.0.0.0.0.0.0.100.", StringComparison.Ordinal));
             latestVersion = versions.Single(x => x != oldVersion);
         }
         var oldPackage = CachedPackagePath(100, 1, "alpha", oldVersion);
@@ -745,7 +745,7 @@ public sealed class OfflineFeedTests : IDisposable
         await RetryUntilHealthyAsync(server.Client, validateContent: true);
         await Assert.That(await VersionsAsync(server.Client, "velopack")).IsEquivalentTo(new[]
         {
-            "1.3.67-gabcdef0.pr.755.run.r0000000000000000100.attempt.1.artifact.2"
+            "1.3.67-gabcdef0.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.2"
         });
         await Assert.That(_github.ArtifactQueries).IsEquivalentTo(new long[] { 99, 100 });
         await Assert.That(File.Exists(SnapshotPath)).IsTrue();

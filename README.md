@@ -182,7 +182,8 @@ A cache created by an earlier version (flat `catalog.json`, `runs.json`,
 `artifacts/` … directly under `CacheDirectory`) is moved into the directory of
 the single configured source whose repository and workflow match it. If no
 source, or more than one, matches, it is left untouched and a warning is
-logged. The cache schema version is unchanged.
+logged. The move itself does not change cache contents; the normal schema
+migration still applies.
 
 The legacy `Proxy` section still maps to one source and logs a deprecation
 warning. `Proxy.Repository` supplies the source name from its repository
@@ -273,22 +274,31 @@ up work for other artifacts. Download start and completion, byte count, and
 elapsed time are logged at Information level.
 
 For example, `1.2.0` becomes
-`1.2.0-pr.755.run.r0000000000000000100.attempt.1.artifact.200`, while `1.2.0-beta.3+sha`
-becomes `1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200`. Original
-prerelease labels are retained and build metadata is dropped. NuGet's
+`1.2.0-pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200`, while
+`1.2.0-beta.3+sha` becomes
+`1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200`. The run
+token contains seven base-1000 numeric prerelease identifiers, most-significant
+first; each component is between 0 and 999 with no leading zeroes. This keeps
+all run components within NuGet's reliably numeric comparison range, including
+the full nonnegative `Int64` run-ID range. For example, runs 3,000,000,000 and
+10,000,000,000 encode as `0.0.0.3.0.0.0` and `0.0.0.10.0.0.0`, respectively.
+Original prerelease labels are retained and build metadata is dropped. NuGet's
 four-part versions are also supported. The rewritten version is used in the
 nuspec, core properties, feed metadata, and exact in-artifact dependency pins;
 external dependency ranges are unchanged.
 
 Rewriting invalidates a package signature, so the signature is removed and
-logged; the served package is unsigned. Schema v4 regenerates the complete
-inventory from each SHA256-verified raw artifact rather than trusting a
-potentially incomplete v1 or v2 inventory. Rewritten packages use short
-internal filenames without changing their public versions. An integrity record
-binds the inventory to the artifact digest and records the SHA256 of each
-rewritten package; package identities and hashes are checked before a build is
-published. These checks detect accidental corruption, not malicious
-changes by someone who can also edit the integrity record.
+logged; the served package is unsigned. Schema v5 changes the public run-token
+format and puts rewritten packages in a new versioned cache directory. It
+regenerates packages from each SHA256-verified raw artifact instead of mixing
+the previous version format with the new one. It also regenerates the complete
+inventory rather than trusting a potentially incomplete v1 or v2 inventory.
+Rewritten packages use short internal filenames without changing their public
+versions. An integrity record binds the inventory to the artifact digest and
+records the SHA256 of each rewritten package; package identities and hashes
+are checked before a build is published. These checks detect accidental
+corruption, not malicious changes by someone who can also edit the integrity
+record.
 
 Before upgrading a saved catalog, the tool compares each inventory with the
 complete verified raw artifact for every known build, including closed PRs. If
@@ -296,8 +306,8 @@ one artifact is unavailable or invalid, that build is logged and excluded while
 healthy builds remain available; the older catalog, packages, and raw artifacts
 are retained. The next background refresh retries migration. Restore an expired artifact's
 matching raw ZIP to the artifact cache to resume migration. After migration, an
-intact v4 cache remains usable without the raw artifact.
-For a corrupt v4 cache, restore the matching inventory, integrity record, and
+intact v5 cache remains usable without the raw artifact.
+For a corrupt v5 cache, restore the matching inventory, integrity record, and
 package bytes from a trusted backup. Alternatively, first preserve the affected
 build directory elsewhere, then remove that directory only if its verified raw
 artifact is available; the next request can regenerate it.
@@ -316,11 +326,10 @@ The feed enumerates run IDs numerically, including IDs larger than
 comparer so exact-version dependency resolution works. When that order differs
 from numeric order, the feed uses one-version registration pages so each page's
 bounds are valid under either ordering. Some clients, including
-NuGet.Versioning 7.9, compare oversized numeric prerelease identifiers lexically.
-The rewritten `run` token avoids that path by using an `r` prefix plus a
-fixed-width 19-digit decimal value (for example `r0000000003000000000`), so
-floating version selection and real SDK restores choose newer run IDs correctly
-under the approved format.
+NuGet.Versioning 7.9, compare oversized numeric prerelease identifiers
+lexically. The fixed-count base-1000 run token avoids oversized identifiers;
+real SDK floating restores select the numerically newest run even when the IDs
+are 3,000,000,000 and 10,000,000,000.
 
 Keep the normal NuGet feeds enabled for external dependencies; this local feed
 contains only packages from the configured workflow artifacts. If using NuGet
