@@ -320,6 +320,7 @@ if (!(Test-Path -LiteralPath $peer)) {{ exit 23 }}
             $failureOutput | ForEach-Object { Write-Host $_ }
             throw 'The discovery runner accepted a failed child check.'
         }
+        $global:LASTEXITCODE = 0
         Write-Host 'PASS: the discovery runner propagates child failures.'
     } finally {
         if (Test-Path -LiteralPath $testRoot) {
@@ -345,6 +346,7 @@ $source = (Get-Content -LiteralPath $WorkflowPath -Raw).Replace("`r`n", "`n")
 Assert-WorkflowContract $source
 Write-Host 'PASS: the checked-in workflow uses one canonical package and tests the solution.'
 Assert-CiDiscoveryRunnerContract
+if ($LASTEXITCODE -ne 0) { throw 'The discovery runner contract left a failed native exit code.' }
 $commentPath = Join-Path (Split-Path -Parent $WorkflowPath) 'pr-code-coverage-comment.yml'
 $commentSource = (Get-Content -LiteralPath $commentPath -Raw).Replace("`r`n", "`n")
 Assert-CoverageCommentContract $commentSource
