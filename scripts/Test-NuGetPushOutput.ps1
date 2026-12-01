@@ -14,8 +14,8 @@ if ($job -lt 0) { throw 'The deploy-nuget job was not found.' }
 $end = $job + 1
 while ($end -lt $workflow.Count -and $workflow[$end] -notmatch '^  [A-Za-z0-9_-]+:') { $end++ }
 $jobLines = @($workflow[$job..($end - 1)])
-if ($jobLines -cnotcontains '    if: ${{ false }}') {
-    throw 'The offline push test requires the deployment job to remain hard-disabled.'
+if ($jobLines -cnotcontains "    if: `${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}") {
+    throw 'The offline push test requires deployment to be restricted to pushes to main.'
 }
 $step = [Array]::IndexOf($jobLines, '      - name: Push NuGet (Trusted Publishing)')
 if ($step -lt 0) { throw 'The guarded NuGet push step was not found.' }

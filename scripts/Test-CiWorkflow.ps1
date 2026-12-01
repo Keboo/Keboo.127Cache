@@ -182,10 +182,12 @@ function Assert-WorkflowContract {
         throw 'The matrix must download and validate the canonical package before smoke-testing it.'
     }
 
-    Assert-Pattern $deploy '(?m)^    if:[ \t]*\$\{\{[ \t]*false[ \t]*\}\}[ \t]*$' `
-        'Deployment must remain hard-disabled.'
+    Assert-Pattern $deploy '(?m)^    if:[ \t]*\$\{\{[ \t]*github\.event_name[ \t]*==[ \t]*''push''[ \t]*&&[ \t]*github\.ref[ \t]*==[ \t]*''refs/heads/main''[ \t]*\}\}[ \t]*$' `
+        'Deployment must run only on pushes to main.'
     Assert-Pattern $deploy '(?m)^    needs:[ \t]*\[package,[ \t]*build\][ \t]*$' `
         'Deployment must depend on both the canonical package and the whole matrix.'
+    Assert-Pattern $deploy '(?m)^      id-token:[ \t]*write[ \t]*$' `
+        'Trusted Publishing must be able to request an OIDC token.'
     $releaseDownload = Get-StepBlock $deploy 'Download canonical NuGet artifact'
     Assert-CanonicalDownload $releaseDownload 'Deployment'
     if ($releaseDownload -match '(?m)^[ \t]*path:') {
@@ -200,7 +202,13 @@ function Assert-WorkflowContract {
         $deploy.IndexOf('      - name: NuGet login')) {
         throw 'Deployment must verify the artifact before obtaining publishing credentials.'
     }
+    $login = Get-StepBlock $deploy 'NuGet login (OIDC → temporary API key)'
+    Assert-Pattern $login 'uses:[ \t]*NuGet/login@' 'Deployment must use NuGet Trusted Publishing.'
+    Assert-Pattern $login 'user:[ \t]*\$\{\{[ \t]*secrets\.NUGET_USER[ \t]*\}\}' `
+        'Trusted Publishing must use the configured NuGet username.'
     $releasePush = Get-StepBlock $deploy 'Push NuGet (Trusted Publishing)'
+    Assert-Pattern $releasePush 'NUGET_PUSH_API_KEY:[ \t]*\$\{\{[ \t]*steps\.login\.outputs\.NUGET_API_KEY[ \t]*\}\}' `
+        'Deployment must use the temporary Trusted Publishing API key.'
     Assert-Pattern $releasePush 'dotnet[ \t]+nuget[ \t]+push[ \t]+\$packages\[0\]\.FullName' `
         'Deployment must push the single verified package.'
     Assert-Pattern $releasePush '(?m)^            --source[^\r\n]*--skip-duplicate[^\r\n]*--no-symbols[^\r\n]*--force-english-output[^\r\n]*$' `
@@ -358,10 +366,26 @@ if ($mutated -eq $source -or $index -lt 0) { throw 'Could not mutate the package
 $mutated = $mutated.Insert($index, "      - name: Independently pack tool`n        timeout-minutes: 10`n        $packCommand`n`n")
 Assert-MutationRejected $mutated 'The package job must pack the canonical tool'
 
-$guard = 'if: ${{ false }}'
-$mutated = $source.Replace($guard, 'if: ${{ true }}')
-if ($mutated -eq $source) { throw 'Could not mutate the deployment guard.' }
-Assert-MutationRejected $mutated 'Deployment must remain hard-disabled'
+$guard = "if: `${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+foreach ($unsafeGuard in @(
+    'if: ${{ true }}',
+    "if: `${{ github.event_name == 'push' }}",
+    "if: `${{ github.ref == 'refs/heads/main' }}"
+)) {
+    $mutated = $source.Replace($guard, $unsafeGuard)
+    if ($mutated -eq $source) { throw 'Could not mutate the deployment guard.' }
+    Assert-MutationRejected $mutated 'Deployment must run only on pushes to main'
+}
+
+$loginUser = 'user: ${{ secrets.NUGET_USER }}'
+$mutated = $source.Replace($loginUser, 'user: incorrect-user')
+if ($mutated -eq $source) { throw 'Could not mutate the Trusted Publishing username.' }
+Assert-MutationRejected $mutated 'Trusted Publishing must use the configured NuGet username'
+
+$oidcPermission = 'id-token: write'
+$mutated = $source.Replace($oidcPermission, 'id-token: none')
+if ($mutated -eq $source) { throw 'Could not mutate the Trusted Publishing permission.' }
+Assert-MutationRejected $mutated 'Trusted Publishing must be able to request an OIDC token'
 
 $pushOptions = '--skip-duplicate --no-symbols --force-english-output'
 $mutated = $source.Replace($pushOptions, '--no-symbols --force-english-output')

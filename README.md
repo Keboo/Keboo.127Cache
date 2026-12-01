@@ -574,7 +574,7 @@ build list without GitHub credentials or remote repository access. CI runs this
 test and the install-state script on Windows, Linux, and macOS. A single Ubuntu
 job packs and uploads the `NuGet` artifact; each OS downloads that same artifact
 by its immutable ID and verifies its SHA-256 before and after installation. The
-disabled deployment job also requires the matrix to pass and verifies the same
+deployment job also requires the matrix to pass and verifies the same
 artifact and hash before any publishing step.
 
 Linux tests the entire solution with coverage; each test module gets its own
@@ -586,37 +586,21 @@ package to verify that the smoke test rejects the wrong artifact. The package
 job and each OS check the actual nuspec, README, license, icon, version and tool
 contents, and mutate copies of the package to test those checks. Text
 comparisons accept equivalent LF and CRLF line endings. The package job also
-tests future push outcome reporting with a local `dotnet` stub: no login,
+tests push outcome reporting with a local `dotnet` stub: no login,
 network push, or publishing credential is used.
 
 ## Release procedure and safety
 
-Publishing is paused: the `deploy-nuget` job in
-`.github/workflows/build-and-deploy.yml` is guarded by `if: ${{ false }}`.
-Neither pushes to `main` nor manual dispatches can log in to NuGet or publish
-with this workflow revision. PRs and pushes still build, test and upload the
-canonical `NuGet` artifact; a green build or merged version bump is **not** a
-published release while the guard is in place.
-
 The package version has one source of truth: `<Version>` in
-`Keboo.127Cache/Keboo.127Cache.csproj`. To prepare a release, bump that version
-in a PR and check its package artifact and the Windows, Linux and macOS results.
-No tag is needed to choose the version.
+`Keboo.127Cache/Keboo.127Cache.csproj`, initially `0.0.1`. To release, bump that
+version in a PR, verify the package artifact and Windows, Linux and macOS
+checks, and merge to `main`. Every push to `main` attempts to publish the
+canonical package after the package and build jobs succeed; PR builds and manual
+dispatches never publish.
 
-The intended push-to-publish procedure requires **separate owner authorization**
-and a reviewed change to the hard-false guard first. The authorized condition
-must limit publishing to pushes to `main`, never PRs or manual dispatches. That
-reviewed change must also update the hard-false assertions in the workflow
-contract and offline push test; otherwise the package job will correctly fail.
-Once that change is authorized and enabled, merging a version bump to `main` submits
-the canonical, matrix-tested package to NuGet using `--skip-duplicate`: an
-existing version is skipped, and a new version is accepted for publication.
-Confirm the package, version, Trusted Publishing setup and trigger scope before
-enabling the guard; merging that change can itself trigger a publish. The push
-step reports a new package or a duplicate, and fails rather than guessing if
-NuGet's output is ambiguous.
-
-The current workflow does not create Git tags or GitHub Releases. Do not rerun
-older, unguarded workflow runs or dispatch an older, unguarded ref: the guard
-applies to this workflow revision only. The push-to-publish criterion in #27
-remains incomplete until publication is separately authorized and verified.
+Publishing uses NuGet Trusted Publishing and the repository's `NUGET_USER`
+secret. The push uses `--skip-duplicate`: an existing version is a successful
+no-op, while a new version is published. Check the workflow's
+`NUGET_PUBLISH_OUTCOME` log to distinguish the two; ambiguous output fails the
+job. No tag selects the version, and this workflow does not create Git tags or
+GitHub Releases. Enabling this workflow on `main` can itself publish `0.0.1`.
