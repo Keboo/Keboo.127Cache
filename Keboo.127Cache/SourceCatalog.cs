@@ -565,6 +565,11 @@ internal sealed partial class SourceCatalog : IDisposable, IAsyncDisposable
                     ReportUnavailableBuild(build, exception);
                     failure ??= exception;
                 }
+                catch (Exception exception) when (DiscoveryFailure.CanHandleContent(exception, cancellationToken)
+                    && !_options.RunIds.Contains(build.RunId))
+                {
+                    failure ??= exception;
+                }
             }
             available.Sort((left, right) =>
                 PackageRewriter.VersionOrder.Compare(BuildVersion(left), BuildVersion(right)));
