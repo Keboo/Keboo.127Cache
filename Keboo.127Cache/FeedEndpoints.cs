@@ -184,8 +184,8 @@ public static class FeedEndpoints
 
     private static async Task<string> PackageTypeAsync(PackageCatalog catalog, string id, BuildEntry build, CancellationToken ct)
     {
-        using var reader = new PackageArchiveReader(await catalog.GetPackagePathAsync(id, build, ct));
-        return reader.NuspecReader.GetPackageTypes().FirstOrDefault()?.Name ?? "Dependency";
+        var metadata = await catalog.GetPackageMetadataAsync(id, build, ct);
+        return metadata.PackageTypes?.FirstOrDefault() ?? "Dependency";
     }
 
     private static async Task<object> RegistrationPageAsync(ProxyOptions options, PackageCatalog catalog, string id,
@@ -207,8 +207,7 @@ public static class FeedEndpoints
     private static async Task<object>     LeafAsync(ProxyOptions options, PackageCatalog catalog, string id, BuildEntry build, CancellationToken ct)
     {
         id = id.ToLowerInvariant();
-            using var reader = new PackageArchiveReader(await catalog.GetPackagePathAsync(id, build, ct));
-        var nuspec = reader.NuspecReader;
+        var metadata = await catalog.GetPackageMetadataAsync(id, build, ct);
         var content = $"{options.BaseUrl}/flat/{id}/{build.Version}/{id}.{build.Version}.nupkg";
         return new Dictionary<string, object>
         {
@@ -219,21 +218,21 @@ public static class FeedEndpoints
             ["catalogEntry"] = new Dictionary<string, object>
             {
                 ["@id"] = $"{options.BaseUrl}/registration/{id}/{build.Version}.json#catalog",
-                ["id"] = nuspec.GetId(),
+                ["id"] = metadata.Id,
                 ["version"] = build.Version,
                 ["listed"] = true,
-                ["authors"] = nuspec.GetAuthors(),
-                ["description"] = nuspec.GetDescription(),
-                ["title"] = $"{nuspec.GetId()} - PR #{build.PullRequest}, run {build.RunId}",
+                ["authors"] = metadata.Authors ?? "",
+                ["description"] = metadata.Description ?? "",
+                ["title"] = $"{metadata.Id} - PR #{build.PullRequest}, run {build.RunId}",
                 ["projectUrl"] = $"https://github.com/{catalog.RepositoryFor(build)}/pull/{build.PullRequest}",
                 ["packageContent"] = content,
-                ["dependencyGroups"] = nuspec.GetDependencyGroups().Select(g => new
+                ["dependencyGroups"] = (metadata.DependencyGroups ?? []).Select(g => new
                 {
-                    targetFramework = g.TargetFramework.GetShortFolderName(),
-                    dependencies = g.Packages.Select(p => new
+                    targetFramework = g.TargetFramework,
+                    dependencies = g.Dependencies.Select(p => new
                     {
                         id = p.Id,
-                        range = p.VersionRange.ToNormalizedString()
+                        range = p.Range
                     })
                 })
             }

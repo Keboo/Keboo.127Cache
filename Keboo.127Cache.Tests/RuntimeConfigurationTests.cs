@@ -479,6 +479,7 @@ public sealed class RuntimeConfigurationTests : IDisposable
         app.UseExceptionHandler();
         app.MapProxy();
         await app.StartAsync(CancellationToken.None);
+        await WaitForWarmupAsync(app);
 
         using var client = Client(app);
         using var builds = JsonDocument.Parse(await client.GetStringAsync("/builds", CancellationToken.None));

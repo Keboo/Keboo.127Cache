@@ -986,18 +986,23 @@ public sealed class OfflineFeedTests : IDisposable
         _github.FailDownloads = true;
         await using var offline = await StartAsync();
         ArtifactCache blockedCache;
+        var packageCache = offline.App.Services.GetRequiredService<PackageCatalog>().GetPackageCache();
+        var artifactId = versionArtifact ? _github.VersionArtifact(200).Id : _github.PackagesArtifact(200).Id;
         if (versionArtifact)
         {
-            var packageCache = offline.App.Services.GetRequiredService<PackageCatalog>().GetPackageCache();
             var caches = (ConcurrentDictionary<long, ArtifactCache>)typeof(PackageCache)
                 .GetField("_versionArtifactCaches", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(packageCache)!;
-            blockedCache = caches.GetOrAdd(_github.VersionArtifact(200).Id,
+            blockedCache = caches.GetOrAdd(artifactId,
                 _ => new ArtifactCache(offline.App.Services.GetRequiredService<IOptions<ProxyOptions>>(), _github));
         }
         else
-            blockedCache = offline.App.Services.GetRequiredService<PackageCatalog>().GetArtifactCache();
-        var gate = (SemaphoreSlim)typeof(ArtifactCache).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(blockedCache)!;
+        {
+            blockedCache = (ArtifactCache)typeof(PackageCache).GetMethod("PackageArtifactCache", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(packageCache, [artifactId])!;
+        }
+        var gates = (ConcurrentDictionary<long, SemaphoreSlim>)typeof(ArtifactCache)
+            .GetField("_gates", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(blockedCache)!;
+        var gate = gates.GetOrAdd(artifactId, _ => new SemaphoreSlim(1));
         await gate.WaitAsync();
         try
         {

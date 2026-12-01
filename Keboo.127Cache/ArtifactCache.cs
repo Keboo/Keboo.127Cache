@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -13,8 +15,8 @@ public sealed class ArtifactCache
     private readonly IBuildSource _source;
     private readonly ILogger _logger;
     private readonly ArtifactIntegrityStore _integrity;
-    private readonly SemaphoreSlim _gate = new(1);
-    private readonly HashSet<long> _warned = [];
+    private readonly ConcurrentDictionary<long, SemaphoreSlim> _gates = new();
+    private readonly ConcurrentDictionary<long, byte> _warned = new();
 
     public ArtifactCache(IOptions<ProxyOptions> options, IGitHubClient github)
         : this(options, new GitHubActionsBuildSource(options.Value, github), NullLogger.Instance)
@@ -38,10 +40,11 @@ public sealed class ArtifactCache
 
     public bool Contains(Artifact artifact) => File.Exists(GetPath(artifact));
 
-    internal async Task<IDisposable> LockAsync(CancellationToken cancellationToken)
+    internal async Task<IDisposable> LockAsync(long artifactId, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
-        return new GateRelease(_gate);
+        var gate = _gates.GetOrAdd(artifactId, _ => new SemaphoreSlim(1));
+        await gate.WaitAsync(cancellationToken);
+        return new GateRelease(gate);
     }
 
     // Callers hold the gate from LockAsync.
@@ -52,10 +55,11 @@ public sealed class ArtifactCache
     public async Task<string> GetAsync(Artifact artifact, CancellationToken cancellationToken)
     {
         var path = GetPath(artifact);
-        await _gate.WaitAsync(cancellationToken);
+        var gate = _gates.GetOrAdd(artifact.Id, _ => new SemaphoreSlim(1));
+        await gate.WaitAsync(cancellationToken);
         try
         {
-            if (artifact.Digest is null && _warned.Add(artifact.Id))
+            if (artifact.Digest is null && _warned.TryAdd(artifact.Id, 0))
                 _logger.LogWarning(
                     "Artifact {ArtifactId} has no upstream SHA256 digest; subsequent integrity checks use its locally recorded first download.",
                     artifact.Id);
@@ -79,7 +83,11 @@ public sealed class ArtifactCache
             var temporary = Path.Combine(directory, $"{artifact.Id}.{Guid.NewGuid():N}.tmp");
             try
             {
+                var started = Stopwatch.GetTimestamp();
+                _logger.LogInformation("Downloading artifact {ArtifactId} ({ArtifactName}).", artifact.Id, artifact.Name);
                 await _source.DownloadAsync(artifact, temporary, cancellationToken);
+                _logger.LogInformation("Downloaded artifact {ArtifactId} ({ArtifactName}): {Bytes} bytes in {ElapsedMs} ms.",
+                    artifact.Id, artifact.Name, new FileInfo(temporary).Length, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 var downloaded = await _integrity.HashAsync(temporary, artifact.Id, cancellationToken);
                 if (supplied is not null) ArtifactIntegrityStore.RequireMatch(downloaded.Digest, supplied, artifact.Id);
                 if (recorded is not null) ArtifactIntegrityStore.RequireMatch(downloaded.Digest, recorded, artifact.Id);
@@ -97,7 +105,7 @@ public sealed class ArtifactCache
         }
         finally
         {
-            _gate.Release();
+            gate.Release();
         }
     }
 

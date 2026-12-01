@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -7,7 +8,7 @@ internal sealed class ArtifactIntegrityStore(ILogger logger)
 {
     private const int DigestLength = 64;
     private static readonly EventId HashComputed = new(1301, "ArtifactSha256Computed");
-    private readonly Dictionary<string, VerifiedFile> _verified = new(
+    private readonly ConcurrentDictionary<string, VerifiedFile> _verified = new(
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     internal readonly record struct FileStamp(long Length, long LastWriteTicks, long CreationTicks);
@@ -170,7 +171,7 @@ internal sealed class ArtifactIntegrityStore(ILogger logger)
         _verified[path] = new VerifiedFile(verified.Digest, stamp);
     }
 
-    public void Forget(string path) => _verified.Remove(path);
+    public void Forget(string path) => _verified.TryRemove(path, out _);
 
     private static FileStamp GetStamp(string path)
     {

@@ -347,6 +347,9 @@ public sealed class PackageCatalog : IDisposable, IAsyncDisposable
         }
     }
 
+    internal Task<CachedPackage> GetPackageMetadataAsync(string id, BuildEntry build, CancellationToken cancellationToken) =>
+        EngineFor(build).Packages.GetMetadataAsync(id, build, cancellationToken);
+
     public string RepositoryFor(BuildEntry build) => EngineFor(build).Options.Repository;
 
     internal PackageCache GetPackageCache(string? name = null) => Engine(name).Packages;
