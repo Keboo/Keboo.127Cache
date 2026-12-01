@@ -15,8 +15,8 @@ namespace Keboo.LocalCache.Tests;
 
 public class PackageIntegrityFeedTests
 {
-    private const string HealthyVersion = "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
-    private const string OtherVersion = "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.99.attempt.1.artifact.300";
+    private const string HealthyVersion = "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200";
+    private const string OtherVersion = "1.2.0-beta.3.pr.755.run.r0000000000000000099.attempt.1.artifact.300";
 
     [Test]
     public async Task RewrittenVersionSchemaMigrationRegeneratesPackagesFromRawArtifacts()
@@ -27,7 +27,7 @@ public class PackageIntegrityFeedTests
         github.SeedRawCache(cache);
         github.FailDownloads = true;
 
-        const string oldVersion = "1.2.0-beta.3.pr.755.run.r0000000000000000100.attempt.1.artifact.200";
+        const string oldVersion = "1.2.0-beta.3.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200";
         var options = new ProxyOptions { Repository = "fixture/project", CacheDirectory = cache };
         var build = new BuildEntry(100, 1, 755, "healthy", "1.2.0-beta.3", oldVersion, github.Packages, github.Version);
         var runs = new RunArtifactsFile(options.Repository, options.Workflow,
@@ -182,7 +182,7 @@ public class PackageIntegrityFeedTests
             using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single() + "/") };
             await Assert.That(string.Join(",", await VersionsAsync(app, client, "acme.core"))).IsEqualTo(HealthyVersion);
             await Assert.That(string.Join(",", await VersionsAsync(app, client, "acme.widget")))
-                .IsEqualTo("2.0.0-rc.1.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200");
+                .IsEqualTo("2.0.0-rc.1.pr.755.run.r0000000000000000100.attempt.1.artifact.200");
             await Assert.That(await File.ReadAllTextAsync(catalogPath)).IsEqualTo(originalCatalog);
             await Assert.That(logger.Messages.Any(x => x.Level == LogLevel.Warning
                 && x.Message.Contains("99", StringComparison.Ordinal)
@@ -196,7 +196,7 @@ public class PackageIntegrityFeedTests
             await Assert.That(string.Join(",", await VersionsAsync(app, client, "acme.core")))
                 .IsEqualTo($"{OtherVersion},{HealthyVersion}");
             await Assert.That(string.Join(",", await VersionsAsync(app, client, "acme.widget")))
-                .IsEqualTo("2.0.0-rc.1.pr.755.run.0.0.0.0.0.0.99.attempt.1.artifact.300,2.0.0-rc.1.pr.755.run.0.0.0.0.0.0.100.attempt.1.artifact.200");
+                .IsEqualTo("2.0.0-rc.1.pr.755.run.r0000000000000000099.attempt.1.artifact.300,2.0.0-rc.1.pr.755.run.r0000000000000000100.attempt.1.artifact.200");
             await Assert.That((await VersionsAsync(app, client, "acme.empty")).Length).IsEqualTo(2);
             var bytes = await client.GetByteArrayAsync($"flat/acme.core/{OtherVersion}/acme.core.{OtherVersion}.nupkg");
             using var reader = new PackageArchiveReader(new MemoryStream(bytes));
