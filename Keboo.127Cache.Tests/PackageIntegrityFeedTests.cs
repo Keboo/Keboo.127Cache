@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Keboo.LocalCache.Testing;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NuGet.Packaging;
@@ -418,7 +417,7 @@ public class PackageIntegrityFeedTests
         return (other, healthy);
     }
 
-    private static async Task<string[]> VersionsAsync(WebApplication app, HttpClient client, string id)
+    private static async Task<string[]> VersionsAsync(PackageRewriteFeedTests.TestWebApplication app, HttpClient client, string id)
     {
         using var document = JsonDocument.Parse(await CatalogTestSynchronization.GetStringWhenSettledAsync(
             client, app.Services.GetRequiredService<PackageCatalog>(), $"flat/{id}/index.json"));

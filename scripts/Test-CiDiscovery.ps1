@@ -44,6 +44,33 @@ function Get-ModuleReport {
     return $matches[0]
 }
 
+function Assert-SelectedTest {
+    param([string] $CoveragePath, [string] $ModulePath, [string] $TestName, [string] $Outcome)
+    $comparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+    $moduleRecords = @(
+        foreach ($record in Get-ChildItem -LiteralPath $CoveragePath -Filter 'ci-module-*.trx' -File -Recurse) {
+            [xml] $trx = Get-Content -LiteralPath $record.FullName -Raw
+            $codeBases = @($trx.SelectNodes("//*[local-name()='TestMethod']/@codeBase"))
+            if (@($codeBases | Where-Object { $comparer.Equals($_.Value, $ModulePath) }).Count -gt 0) {
+                [pscustomobject]@{
+                    Record = $record
+                    Results = @($trx.SelectNodes("//*[local-name()='UnitTestResult']"))
+                }
+            }
+        }
+    )
+    if ($moduleRecords.Count -ne 1 -or $moduleRecords[0].Results.Count -ne 1) {
+        throw "Expected one selected test record for module $ModulePath; found $($moduleRecords.Count) records and $($moduleRecords[0].Results.Count) results."
+    }
+    $selected = @($moduleRecords[0].Results | Where-Object {
+        $_.GetAttribute('testName') -eq $TestName -and
+        $_.GetAttribute('outcome') -eq $Outcome
+    })
+    if ($selected.Count -ne 1) {
+        throw "Expected one $Outcome result for $TestName in module $ModulePath; found $($selected.Count)."
+    }
+}
+
 function Assert-CoveragePublication {
     param([string] $CoveragePath, [string] $ReportPath, [System.IO.FileInfo[]] $Reports)
     $inputDirectory = Join-Path $ReportPath 'inputs'
@@ -67,6 +94,8 @@ function Assert-CoveragePublication {
 
 $baselinePath = (Resolve-Path -LiteralPath $BaselineCoverageDirectory).Path
 $baseline = @(Get-CiCoverageReports -CoverageDirectory $baselinePath)
+# The full suite runs once in baseline coverage; each mutation phase needs one test per module.
+$testFilter = '/*/*/*/(VersionsAreDistinctAndSortByOrdinaryRunNumbers|BuildEntryEqualityRejectsAliasedArtifactWithDifferentId|AddedProjectIsDiscovered|CI_DISCOVERY_SENTINEL)'
 $requiredModules = @(
     Join-Path $repositoryRoot 'Keboo.127Cache.Tests' 'Keboo.127Cache.Tests.csproj'
     Join-Path $repositoryRoot 'Keboo.127Cache.Proxy.Tests' 'Keboo.127Cache.Proxy.Tests.csproj'
@@ -79,11 +108,13 @@ $id = [Guid]::NewGuid().ToString('N')
 $root = Join-Path (Join-Path $repositoryRoot 'TestResults') "ci-discovery-$id"
 $diagnostics = Join-Path (Join-Path $repositoryRoot 'TestResults') 'ci-discovery-diagnostics' "guard-$id"
 $solutionCopy = Join-Path (Split-Path -Parent $solution) "ci-discovery-$id.slnx"
+$solutionCopies = @($solutionCopy)
 if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $solutionCopy)) {
     throw 'The discovery-test paths already exist.'
 }
 
 $originalGitHubOutput = $env:GITHUB_OUTPUT
+$originalSentinelFailure = $env:CI_DISCOVERY_SENTINEL_FAIL
 try {
     $env:GITHUB_OUTPUT = $null
     $null = New-Item -ItemType Directory -Path $root -Force
@@ -113,7 +144,10 @@ public class Canary
     public async Task CI_DISCOVERY_SENTINEL()
     {
         var actual = GetType().Name;
-        await Assert.That(actual).IsEqualTo("EXPECTED_NAME");
+        var expected = Environment.GetEnvironmentVariable("CI_DISCOVERY_SENTINEL_FAIL") == "1"
+            ? "not-Canary"
+            : "Canary";
+        await Assert.That(actual).IsEqualTo(expected);
     }
 }
 '@
@@ -124,15 +158,15 @@ public class Canary
         $project = Join-Path $projectDirectory 'CiDiscoveryProbe.csproj'
         $test = Join-Path $projectDirectory 'Canary.cs'
         Set-Content -LiteralPath $project -Value $projectSource -Encoding utf8
-        $expected = if ($name -eq 'first') { 'not-Canary' } else { 'Canary' }
-        Set-Content -LiteralPath $test -Value $testSource.Replace('EXPECTED_NAME', $expected) -Encoding utf8
+        Set-Content -LiteralPath $test -Value $testSource -Encoding utf8
         $projects += $project
     }
     Copy-Item -LiteralPath $solution -Destination $solutionCopy
     foreach ($project in $projects) {
         & dotnet sln $solutionCopy add $project
         if ($LASTEXITCODE -ne 0) { throw 'Could not add a probe to the copied solution.' }
-        $buildOutput = @(& dotnet build $project --configuration Release --nologo --verbosity quiet 2>&1 |
+        $buildOutput = @(& dotnet build $project --configuration Release --nologo --verbosity quiet `
+            -p:UseSharedCompilation=false 2>&1 |
             & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
         if ($LASTEXITCODE -ne 0) {
             $buildOutput | ForEach-Object { Write-Host $_ }
@@ -141,35 +175,52 @@ public class Canary
     }
 
     $pwsh = (Get-Process -Id $PID).Path
+    $probeModules = @($projects | ForEach-Object { Get-ProjectModulePath -Project $_ })
     $driver = Join-Path $PSScriptRoot 'Invoke-CiTests.ps1'
-    Write-Host 'CI_DISCOVERY_PHASE=sentinel-failure'
-    $failureOutput = @(& $pwsh -NoProfile -File $driver -SolutionPath $solutionCopy `
+    $unfilteredSolution = Join-Path $repositoryRoot "ci-discovery-unfiltered-$id.slnx"
+    if (Test-Path -LiteralPath $unfilteredSolution) { throw "Solution already exists: $unfilteredSolution." }
+    $solutionCopies += $unfilteredSolution
+    # Keep the default unfiltered discovery proof focused; baseline coverage already runs the full solution.
+    $projectEntries = @(
+        for ($index = 0; $index -lt $projects.Count; $index++) {
+            $project = $projects[$index]
+            $relative = [IO.Path]::GetRelativePath($repositoryRoot, $project).Replace('\', '/')
+            $folder = if ($index -eq 0) { 'first' } else { 'second' }
+            '  <Folder Name="/Unfiltered Probes/' + $folder + '/">'
+            '    <Project Path="' + $relative + '" />'
+            '  </Folder>'
+        }
+    )
+    @('<Solution>', $projectEntries, '</Solution>') |
+        Set-Content -LiteralPath $unfilteredSolution -Encoding utf8
+
+    Write-Host 'CI_DISCOVERY_PHASE=unfiltered-sentinel-failure'
+    $env:CI_DISCOVERY_SENTINEL_FAIL = '1'
+    $failureOutput = @(& $pwsh -NoProfile -File $driver -SolutionPath $unfilteredSolution `
         -CoverageDirectory (Join-Path $root 'failing-coverage') `
         -DiagnosticDirectory (Join-Path $diagnostics 'failing') 2>&1 |
         & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     $failureExit = $LASTEXITCODE
+    $env:CI_DISCOVERY_SENTINEL_FAIL = $null
     $failureText = $failureOutput -join "`n"
     if ($failureExit -eq 0 -or !$failureText.Contains('CI_DISCOVERY_SENTINEL')) {
         $failureOutput | ForEach-Object { Write-Host $_ }
         throw 'A newly added failing test project was not reported by the CI solution test command.'
     }
-    Write-Host 'PASS: the solution test command failed on the newly added CI_DISCOVERY_SENTINEL test.'
+    Assert-SelectedTest -CoveragePath (Join-Path $root 'failing-coverage') `
+        -ModulePath $probeModules[0] -TestName 'CI_DISCOVERY_SENTINEL' -Outcome 'Failed'
+    Assert-SelectedTest -CoveragePath (Join-Path $root 'failing-coverage') `
+        -ModulePath $probeModules[1] -TestName 'CI_DISCOVERY_SENTINEL' -Outcome 'Failed'
+    Write-Host 'PASS: the unfiltered solution test command discovered the new CI_DISCOVERY_SENTINEL project.'
 
-    $test = Join-Path (Split-Path -Parent $projects[0]) 'Canary.cs'
-    $testSource.Replace('EXPECTED_NAME', 'Canary') | Set-Content -LiteralPath $test -Encoding utf8
-    $buildOutput = @(& dotnet build $projects[0] --configuration Release --no-restore --nologo --verbosity quiet 2>&1 |
-        & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
-    if ($LASTEXITCODE -ne 0) {
-        $buildOutput | ForEach-Object { Write-Host $_ }
-        throw 'Could not rebuild the passing discovery probe.'
-    }
     $passingCoverage = Join-Path $root 'passing-coverage'
     $outputFile = Join-Path $root 'coverage-output.txt'
     $null = New-Item -ItemType File -Path $outputFile
     $env:GITHUB_OUTPUT = $outputFile
     Write-Host 'CI_DISCOVERY_PHASE=passing-probes'
     $passingOutput = @(& $pwsh -NoProfile -File $driver -SolutionPath $solutionCopy `
-        -CoverageDirectory $passingCoverage -DiagnosticDirectory (Join-Path $diagnostics 'passing') 2>&1 |
+        -CoverageDirectory $passingCoverage -DiagnosticDirectory (Join-Path $diagnostics 'passing') `
+        -TestFilter $testFilter 2>&1 |
         & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     $passingExit = $LASTEXITCODE
     $env:GITHUB_OUTPUT = $null
@@ -178,7 +229,6 @@ public class Canary
         $passingOutput | ForEach-Object { Write-Host $_ }
         throw 'The passing discovery probes were not executed successfully.'
     }
-    $probeModules = @($projects | ForEach-Object { Get-ProjectModulePath -Project $_ })
     $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
     foreach ($module in $probeModules) {
         if ($passingText.IndexOf($module, $comparison) -lt 0) { throw "The test module did not run: $module." }
@@ -189,6 +239,14 @@ public class Canary
     }
     foreach ($module in $requiredModules) {
         $null = Get-ModuleReport -Reports $reports -ModulePath $module
+    }
+    Assert-SelectedTest -CoveragePath $passingCoverage -ModulePath $requiredModules[0] `
+        -TestName 'VersionsAreDistinctAndSortByOrdinaryRunNumbers' -Outcome 'Passed'
+    Assert-SelectedTest -CoveragePath $passingCoverage -ModulePath $requiredModules[1] `
+        -TestName 'BuildEntryEqualityRejectsAliasedArtifactWithDifferentId' -Outcome 'Passed'
+    foreach ($module in $probeModules) {
+        Assert-SelectedTest -CoveragePath $passingCoverage -ModulePath $module `
+            -TestName 'CI_DISCOVERY_SENTINEL' -Outcome 'Passed'
     }
     $probeReports = @($probeModules | ForEach-Object { Get-ModuleReport -Reports $reports -ModulePath $_ })
     $comparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
@@ -326,7 +384,7 @@ public class Canary
     Write-Host 'CI_DISCOVERY_PHASE=flat-layout-mutation'
     $flatOutput = @(& $pwsh -NoProfile -File $mutatedPath -SolutionPath $solution `
         -CoverageDirectory (Join-Path $root 'flat-coverage') `
-        -DiagnosticDirectory (Join-Path $diagnostics 'flat') 2>&1 |
+        -DiagnosticDirectory (Join-Path $diagnostics 'flat') -TestFilter $testFilter 2>&1 |
         & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     $flatExit = $LASTEXITCODE
     if ($flatExit -eq 0 -or !($flatOutput -join "`n").Contains('Expected a nonempty per-module test record')) {
@@ -338,6 +396,9 @@ public class Canary
     Write-Host 'PASS: a mutation of the actual driver to a conflating flat layout is rejected.'
 } finally {
     $env:GITHUB_OUTPUT = $originalGitHubOutput
-    if (Test-Path -LiteralPath $solutionCopy) { Remove-Item -LiteralPath $solutionCopy -Force }
+    $env:CI_DISCOVERY_SENTINEL_FAIL = $originalSentinelFailure
+    foreach ($solutionPath in $solutionCopies) {
+        if (Test-Path -LiteralPath $solutionPath) { Remove-Item -LiteralPath $solutionPath -Force }
+    }
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

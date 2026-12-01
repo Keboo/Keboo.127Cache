@@ -136,7 +136,11 @@ in the `CodeCoverage` artifact and its pull-request summary.
 Project names need not be unique: the SDK may hash both result directories when
 names collide. The discovery guard maps each report to the module path in its
 TRX record instead of inferring identity from the directory name. After the
-solution coverage run, exercise the duplicate-name and probe-prefix regressions:
+solution coverage run, CI runs the discovery guard and the duplicate-name and
+probe-prefix regressions concurrently. They read the same baseline coverage
+reports but use separate GUID-scoped probe, result, and diagnostic directories;
+failure in either check fails the Linux matrix job. To run the regression checks
+manually:
 
 ```powershell
 & (Join-Path 'scripts' 'Test-CiDiscoveryRegression.ps1') -BaselineCoverageDirectory (Join-Path 'TestResults' 'ci-coverage')

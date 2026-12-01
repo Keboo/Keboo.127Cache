@@ -142,17 +142,11 @@ jobs:
         run: |
           & (Join-Path 'scripts' 'Invoke-CiTests.ps1') -CoverageDirectory (Join-Path 'TestResults' 'ci-coverage')
 
-      - name: Test solution discovery guard
+      - name: Test solution discovery and regressions
         timeout-minutes: 10
         if: runner.os == 'Linux'
         run: |
-          & (Join-Path 'scripts' 'Test-CiDiscovery.ps1') -BaselineCoverageDirectory (Join-Path 'TestResults' 'ci-coverage')
-
-      - name: Test solution discovery regressions
-        timeout-minutes: 10
-        if: runner.os == 'Linux'
-        run: |
-          & (Join-Path 'scripts' 'Test-CiDiscoveryRegression.ps1') -BaselineCoverageDirectory (Join-Path 'TestResults' 'ci-coverage')
+          & (Join-Path 'scripts' 'Invoke-CiDiscoveryChecks.ps1') -BaselineCoverageDirectory (Join-Path 'TestResults' 'ci-coverage')
 
       - name: Upload discovery diagnostics on failure
         timeout-minutes: 10

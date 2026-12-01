@@ -3,7 +3,8 @@
 param(
     [string] $SolutionPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'Keboo.127Cache.slnx'),
     [string] $CoverageDirectory,
-    [string] $DiagnosticDirectory
+    [string] $DiagnosticDirectory,
+    [string] $TestFilter
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,10 @@ if ($DiagnosticDirectory) {
         '--diagnostic-output-directory', $diagnosticPath
     )
     Write-Host "CI_TEST_DIAGNOSTICS=$diagnosticPath"
+}
+
+if ($TestFilter) {
+    $arguments += @('--treenode-filter', $TestFilter)
 }
 
 if ($CoverageDirectory) {

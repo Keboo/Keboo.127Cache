@@ -48,8 +48,11 @@ function Assert-WorkflowContract {
     param([string] $Source)
     $package = Get-JobBlock $Source 'package'
     $build = Get-JobBlock $Source 'build'
+    $automerge = Get-JobBlock $Source 'automerge'
     $deploy = Get-JobBlock $Source 'deploy-nuget'
 
+    Assert-Pattern $Source '(?m)^  pull_request:\r?\n    branches: \[ main \][ \t]*$' `
+        'The workflow must run its build checks for pull requests to main.'
     foreach ($job in @($package, $build)) {
         $steps = [regex]::Matches($job, '(?ms)^      - (?:name|uses):[^\r\n]*\r?\n.*?(?=^      - (?:name|uses):|\z)')
         if ($steps.Count -eq 0) { throw 'A build or package job has no steps.' }
@@ -115,24 +118,37 @@ function Assert-WorkflowContract {
     Assert-CanonicalHashInput $readiness 'The matrix readiness check'
     Assert-Pattern $build 'os:[ \t]*\[windows-latest,[ \t]*ubuntu-latest,[ \t]*macos-latest\]' `
         'The matrix must cover Windows, Linux, and macOS.'
+    if ($build -match 'github\.actor|dependabot') {
+        throw 'The build matrix must run for non-Dependabot pull requests too.'
+    }
     $linuxTests = Get-StepBlock $build 'dotnet test with coverage'
     Assert-Pattern $linuxTests "if:[ \t]*runner\.os[ \t]*==[ \t]*'Linux'" 'Linux must run the coverage step.'
     Assert-Pattern $linuxTests 'Invoke-CiTests\.ps1[^\r\n]*-CoverageDirectory[ \t]+\(Join-Path[ \t]+''TestResults''[ \t]+''ci-coverage''\)' `
         'Linux coverage must test the whole solution through the shared test command.'
+    if ($linuxTests -match '-TestFilter') {
+        throw 'Linux baseline coverage must run the full unfiltered solution suite.'
+    }
     $otherTests = Get-StepBlock $build 'dotnet test'
     Assert-Pattern $otherTests 'Invoke-CiTests\.ps1' 'Windows and macOS must use the solution test command.'
     Assert-Pattern $otherTests "if:[ \t]*runner\.os[ \t]*!=[ \t]*'Linux'" `
         'Both Windows and macOS must run the solution tests.'
-    $discovery = Get-StepBlock $build 'Test solution discovery guard'
-    Assert-Pattern $discovery 'Test-CiDiscovery\.ps1[^\r\n]*-BaselineCoverageDirectory' `
-        'The matrix must exercise the solution discovery guard.'
-    Assert-Pattern $discovery "if:[ \t]*runner\.os[ \t]*==[ \t]*'Linux'" `
-        'Linux must exercise the solution discovery guard.'
-    $discoveryRegressions = Get-StepBlock $build 'Test solution discovery regressions'
-    Assert-Pattern $discoveryRegressions 'Test-CiDiscoveryRegression\.ps1[^\r\n]*-BaselineCoverageDirectory[ \t]+\(Join-Path[ \t]+''TestResults''[ \t]+''ci-coverage''\)' `
-        'The matrix must exercise both discovery regressions against the solution coverage.'
-    Assert-Pattern $discoveryRegressions "if:[ \t]*runner\.os[ \t]*==[ \t]*'Linux'" `
-        'Linux must exercise the discovery regressions.'
+
+    $discoveryChecks = Get-StepBlock $build 'Test solution discovery and regressions'
+    Assert-Pattern $discoveryChecks 'Invoke-CiDiscoveryChecks\.ps1[^\r\n]*-BaselineCoverageDirectory[ \t]+\(Join-Path[ \t]+''TestResults''[ \t]+''ci-coverage''\)' `
+        'The matrix must run the discovery guard and regressions through the shared parallel gate.'
+    Assert-Pattern $discoveryChecks "if:[ \t]*runner\.os[ \t]*==[ \t]*'Linux'" `
+        'Linux must run both discovery checks.'
+    if ($build.IndexOf('      - name: dotnet test with coverage') -gt
+        $build.IndexOf('      - name: Test solution discovery and regressions')) {
+        throw 'The full solution suite must run before the filtered discovery guards.'
+    }
+
+    $automergeCondition = "github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'"
+    Assert-Pattern $automerge ([regex]::Escape($automergeCondition)) `
+        'Automerge must remain limited to Dependabot pull requests.'
+    Assert-Pattern $automerge '(?m)^    needs:[ \t]*build[ \t]*$' `
+        'Dependabot automerge must wait for every build-matrix result.'
+
     $report = Get-StepBlock $build 'ReportGenerator'
     Assert-Pattern $report "if:[ \t]*runner\.os[ \t]*==[ \t]*'Linux'" 'Linux must generate the merged coverage report.'
     Assert-Pattern $report 'reports:[ \t]*\$\{\{[ \t]*steps\.coverage\.outputs\.reports[ \t]*\}\}' `
@@ -225,6 +241,93 @@ function Assert-CoverageCommentContract {
         'The PR comment must use the generated coverage summary.'
 }
 
+function Assert-CiDiscoveryRunnerContract {
+    $runnerPath = Join-Path $PSScriptRoot 'Invoke-CiDiscoveryChecks.ps1'
+    $runner = Get-Content -LiteralPath $runnerPath -Raw
+    Assert-Pattern $runner 'Test-CiDiscovery\.ps1' 'The parallel runner must execute the discovery guard.'
+    Assert-Pattern $runner 'Test-CiDiscoveryRegression\.ps1' 'The parallel runner must execute both regression scenarios.'
+    Assert-Pattern $runner '\$process\.Start\(\)' 'The parallel runner must start each independent check.'
+    Assert-Pattern $runner '\$entry\.Process\.WaitForExit\(\)' 'The parallel runner must wait for every check.'
+    Assert-Pattern $runner '\$entry\.Process\.ExitCode[ \t]*-ne[ \t]*0' `
+        'The parallel runner must fail when either check fails.'
+    $discovery = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Test-CiDiscovery.ps1') -Raw
+    Assert-Pattern $discovery 'CI_DISCOVERY_SENTINEL_FAIL' `
+        'The discovery guard must retain its new-project sentinel failure probe.'
+    $unfilteredSentinel = [regex]::Match($discovery,
+        '(?ms)\$failureOutput = @\(.*?\n[ \t]*\$failureExit = \$LASTEXITCODE').Value
+    if (!$unfilteredSentinel -or $unfilteredSentinel -match '-TestFilter') {
+        throw 'The sentinel probe must invoke the default unfiltered solution test path.'
+    }
+    $regression = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Test-CiDiscoveryRegression.ps1') -Raw
+    Assert-Pattern $regression "ValidateSet\('Duplicate', 'Prefix'\)" `
+        'The regression runner must retain both original scenarios.'
+    Assert-Pattern $regression "Scenario = @\('Duplicate', 'Prefix'\)" `
+        'Both original discovery regression scenarios must run by default.'
+    Assert-Pattern $regression 'VersionsAreDistinctAndSortByOrdinaryRunNumbers' `
+        'The duplicate-project scenario must retain its original integration test.'
+    Assert-Pattern $regression 'BuildEntryEqualityRejectsAliasedArtifactWithDifferentId' `
+        'Both discovery regressions must retain the proxy integration test.'
+    Assert-Pattern $regression 'AddedProjectIsDiscovered' `
+        'Each discovery regression must retain the added-project test.'
+
+    $testRoot = Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'TestResults') `
+        "ci-discovery-runner-contract-$([Guid]::NewGuid().ToString('N'))"
+    $baseline = Join-Path $testRoot 'baseline'
+    $null = New-Item -ItemType Directory -Path $baseline -Force
+    $powerShell = (Get-Process -Id $PID).Path
+    $firstMarker = Join-Path $testRoot 'first.started'
+    $secondMarker = Join-Path $testRoot 'second.started'
+    $template = @'
+param([string] $BaselineCoverageDirectory)
+$marker = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{0}'))
+$peer = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{1}'))
+[IO.File]::WriteAllText($marker, '')
+$deadline = [DateTime]::UtcNow.AddSeconds(8)
+while (!(Test-Path -LiteralPath $peer) -and [DateTime]::UtcNow -lt $deadline) {{
+    Start-Sleep -Milliseconds 25
+}}
+if (!(Test-Path -LiteralPath $peer)) {{ exit 23 }}
+'@
+    $firstSource = $template -f
+        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($firstMarker)),
+        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($secondMarker))
+    $secondSource = $template -f
+        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($secondMarker)),
+        [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($firstMarker))
+    $firstScript = Join-Path $testRoot 'first.ps1'
+    $secondScript = Join-Path $testRoot 'second.ps1'
+    Set-Content -LiteralPath $firstScript -Value $firstSource -Encoding utf8
+    Set-Content -LiteralPath $secondScript -Value $secondSource -Encoding utf8
+
+    try {
+        $runnerOutput = @(& $powerShell -NoProfile -File $runnerPath `
+            -BaselineCoverageDirectory $baseline -DiscoveryScript $firstScript `
+            -RegressionScript $secondScript 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            $runnerOutput | ForEach-Object { Write-Host $_ }
+            throw 'The discovery runner did not execute both checks concurrently.'
+        }
+        Write-Host 'PASS: the discovery runner executes independent checks concurrently.'
+
+        $failureScript = Join-Path $testRoot 'failure.ps1'
+        $successScript = Join-Path $testRoot 'success.ps1'
+        Set-Content -LiteralPath $failureScript -Value 'param([string] $BaselineCoverageDirectory); exit 17' -Encoding utf8
+        Set-Content -LiteralPath $successScript -Value 'param([string] $BaselineCoverageDirectory); exit 0' -Encoding utf8
+        $failureOutput = @(& $powerShell -NoProfile -File $runnerPath `
+            -BaselineCoverageDirectory $baseline -DiscoveryScript $failureScript `
+            -RegressionScript $successScript 2>&1)
+        if ($LASTEXITCODE -eq 0) {
+            $failureOutput | ForEach-Object { Write-Host $_ }
+            throw 'The discovery runner accepted a failed child check.'
+        }
+        Write-Host 'PASS: the discovery runner propagates child failures.'
+    } finally {
+        if (Test-Path -LiteralPath $testRoot) {
+            Remove-Item -LiteralPath $testRoot -Recurse -Force
+        }
+    }
+}
+
 function Assert-MutationRejected {
     param([string] $Source, [string] $ExpectedMessage)
     $rejected = $false
@@ -241,13 +344,14 @@ function Assert-MutationRejected {
 $source = (Get-Content -LiteralPath $WorkflowPath -Raw).Replace("`r`n", "`n")
 Assert-WorkflowContract $source
 Write-Host 'PASS: the checked-in workflow uses one canonical package and tests the solution.'
+Assert-CiDiscoveryRunnerContract
 $commentPath = Join-Path (Split-Path -Parent $WorkflowPath) 'pr-code-coverage-comment.yml'
 $commentSource = (Get-Content -LiteralPath $commentPath -Raw).Replace("`r`n", "`n")
 Assert-CoverageCommentContract $commentSource
 Write-Host 'PASS: the coverage comment uses the uploaded report summary.'
 
-$timeout = "      - name: Test solution discovery regressions`n        timeout-minutes: 10"
-$mutated = $source.Replace($timeout, "      - name: Test solution discovery regressions`n        timeout-minutes: 11")
+$timeout = "      - name: Test solution discovery and regressions`n        timeout-minutes: 10"
+$mutated = $source.Replace($timeout, "      - name: Test solution discovery and regressions`n        timeout-minutes: 11")
 if ($mutated -eq $source) { throw 'Could not mutate the discovery regression timeout.' }
 Assert-MutationRejected $mutated 'Each package and build step must have a 10-minute timeout'
 
@@ -302,15 +406,32 @@ $mutated = $source.Replace($coverageCommand, $fixedListCommand)
 if ($mutated -eq $source) { throw 'Could not mutate the Linux coverage command.' }
 Assert-MutationRejected $mutated 'Linux coverage must test the whole solution'
 
+$coverageBaseline = "$coverageCommand (Join-Path 'TestResults' 'ci-coverage')"
+$mutated = $source.Replace($coverageBaseline, "$coverageBaseline -TestFilter '/*/*/*/OneTestPerModule'")
+if ($mutated -eq $source) { throw 'Could not filter the Linux baseline suite.' }
+Assert-MutationRejected $mutated 'Linux baseline coverage must run the full unfiltered solution suite'
+
 $otherPlatforms = "if: runner.os != 'Linux'"
 $mutated = $source.Replace($otherPlatforms, "if: runner.os == 'Windows'")
 if ($mutated -eq $source) { throw 'Could not mutate the Windows/macOS test condition.' }
 Assert-MutationRejected $mutated 'Both Windows and macOS must run the solution tests'
 
-$regressionScript = 'Test-CiDiscoveryRegression.ps1'
-$mutated = $source.Replace($regressionScript, 'Skip-CiDiscoveryRegression.ps1')
-if ($mutated -eq $source) { throw 'Could not mutate the discovery regression command.' }
-Assert-MutationRejected $mutated 'The matrix must exercise both discovery regressions'
+$discoveryRunner = 'Invoke-CiDiscoveryChecks.ps1'
+$mutated = $source.Replace($discoveryRunner, 'Skip-CiDiscoveryChecks.ps1')
+if ($mutated -eq $source) { throw 'Could not mutate the discovery check runner.' }
+Assert-MutationRejected $mutated 'The matrix must run the discovery guard and regressions through the shared parallel gate'
+
+$automergeRule = 'if: ${{ github.event_name == ''pull_request'' && github.actor == ''dependabot[bot]'' }}'
+$mutated = $source.Replace($automergeRule, 'if: ${{ always() }}')
+if ($mutated -eq $source) { throw 'Could not widen the Dependabot automerge condition.' }
+Assert-MutationRejected $mutated 'Automerge must remain limited to Dependabot pull requests'
+
+$automergeGate = '  automerge:' + "`n" +
+    '    if: ${{ github.event_name == ''pull_request'' && github.actor == ''dependabot[bot]'' }}' + "`n" +
+    '    needs: build'
+$mutated = $source.Replace($automergeGate, $automergeGate.Replace('needs: build', 'needs: package'))
+if ($mutated -eq $source) { throw 'Could not bypass the build matrix for Dependabot automerge.' }
+Assert-MutationRejected $mutated 'Dependabot automerge must wait for every build-matrix result'
 
 $reportBinding = 'reports: ${{ steps.coverage.outputs.reports }}'
 $mutated = $source.Replace($reportBinding, 'reports: incomplete.xml')

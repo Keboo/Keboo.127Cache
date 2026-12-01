@@ -24,6 +24,24 @@ namespace Keboo.LocalCache.Tests;
 
 public class PackageRewriteFeedTests
 {
+    internal sealed class TestWebApplication(WebApplication app) : IAsyncDisposable
+    {
+        public IServiceProvider Services => app.Services;
+        public ICollection<string> Urls => app.Urls;
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                await app.StopAsync();
+            }
+            finally
+            {
+                await app.DisposeAsync();
+            }
+        }
+    }
+
     [Test]
     public async Task SignedPackageAndDependencyIdentitiesAreConsistentAcrossTheFeed()
     {
@@ -881,7 +899,7 @@ public class PackageRewriteFeedTests
             await Assert.That(packages.RootElement.GetProperty("versions")[0].GetString()).IsEqualTo(pinnedUnavailable.Version);
     }
 
-    internal static async Task<WebApplication> StartFeedAsync(PackageRewriteFixture fixture, FixtureGitHub github,
+    internal static async Task<TestWebApplication> StartFeedAsync(PackageRewriteFixture fixture, FixtureGitHub github,
         CollectingLogger<PackageCache> logger, long[]? runIds = null, CollectingLogger<PackageCatalog>? catalogLogger = null,
         int[]? pullRequests = null)
     {
@@ -909,7 +927,7 @@ public class PackageRewriteFeedTests
         app.MapProxy();
         await app.StartAsync();
         app.Services.GetRequiredService<IOptions<ProxyOptions>>().Value.BaseUrl = app.Urls.Single();
-        return app;
+        return new TestWebApplication(app);
     }
 
     private sealed class ForegroundRefreshStart<T>(
