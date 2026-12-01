@@ -50,6 +50,16 @@ function Assert-WorkflowContract {
     $build = Get-JobBlock $Source 'build'
     $deploy = Get-JobBlock $Source 'deploy-nuget'
 
+    foreach ($job in @($package, $build)) {
+        $steps = [regex]::Matches($job, '(?ms)^      - (?:name|uses):[^\r\n]*\r?\n.*?(?=^      - (?:name|uses):|\z)')
+        if ($steps.Count -eq 0) { throw 'A build or package job has no steps.' }
+        foreach ($step in $steps) {
+            if ($step.Value -notmatch '(?m)^        timeout-minutes:[ \t]*10[ \t]*$') {
+                throw 'Each package and build step must have a 10-minute timeout.'
+            }
+        }
+    }
+
     $pack = Get-StepBlock $package 'Pack canonical tool'
     Assert-Pattern $pack '(?m)^[ \t]*run:[ \t]*dotnet[ \t]+pack\b[^\r\n]*--output[ \t]+NuGet[ \t]*$' `
         'The package job must pack the canonical tool into NuGet.'
@@ -236,6 +246,16 @@ $commentSource = (Get-Content -LiteralPath $commentPath -Raw).Replace("`r`n", "`
 Assert-CoverageCommentContract $commentSource
 Write-Host 'PASS: the coverage comment uses the uploaded report summary.'
 
+$timeout = "      - name: Test solution discovery regressions`n        timeout-minutes: 10"
+$mutated = $source.Replace($timeout, "      - name: Test solution discovery regressions`n        timeout-minutes: 11")
+if ($mutated -eq $source) { throw 'Could not mutate the discovery regression timeout.' }
+Assert-MutationRejected $mutated 'Each package and build step must have a 10-minute timeout'
+
+$timeout = "      - name: Restore and build package`n        timeout-minutes: 10`n"
+$mutated = $source.Replace($timeout, "      - name: Restore and build package`n")
+if ($mutated -eq $source) { throw 'Could not remove the package build timeout.' }
+Assert-MutationRejected $mutated 'Each package and build step must have a 10-minute timeout'
+
 $readiness = Get-StepBlock (Get-JobBlock $source 'build') 'Require canonical package'
 $match = [regex]::Match($readiness, '(?ms)^        run: \|\n(?<commands>.*)\z')
 if (!$match.Success) { throw 'The canonical package readiness command was not found.' }
@@ -343,7 +363,7 @@ $packCommand = 'run: dotnet pack Keboo.127Cache --configuration Release --no-bui
 $mutated = $source.Replace($packCommand, 'run: dotnet --info')
 $index = $mutated.IndexOf('      - name: Download canonical NuGet artifact', [StringComparison]::Ordinal)
 if ($mutated -eq $source -or $index -lt 0) { throw 'Could not mutate the package producer.' }
-$mutated = $mutated.Insert($index, "      - name: Independently pack tool`n        $packCommand`n`n")
+$mutated = $mutated.Insert($index, "      - name: Independently pack tool`n        timeout-minutes: 10`n        $packCommand`n`n")
 Assert-MutationRejected $mutated 'The package job must pack the canonical tool'
 
 $guard = "if: `${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
