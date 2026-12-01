@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -622,6 +623,54 @@ public class PackageRewriteFeedTests
     }
 
     [Test]
+    public async Task ForegroundDiscoveryAndBackgroundRefreshStartDoNotDeadlock()
+    {
+        using var fixture = new PackageRewriteFixture();
+        var github = await fixture.CreateGitHubAsync();
+        var options = new ProxyOptions
+        {
+            Repository = "fixture/project",
+            CacheDirectory = Path.Combine(fixture.DirectoryPath, "cache"),
+            PullRequests = [755]
+        };
+        var memory = new MemoryCache(new MemoryCacheOptions());
+        var sourceOptions = Options.Create(options);
+        var artifacts = new ArtifactCache(sourceOptions, github);
+        var catalog = new PackageCatalog(sourceOptions, github, memory, artifacts,
+            new PackageCache(sourceOptions, artifacts));
+        var engine = ((IReadOnlyList<SourceCatalog>)typeof(PackageCatalog)
+            .GetProperty("_engines", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(catalog)!).Single();
+        var refreshGate = typeof(SourceCatalog).GetField("_refreshGate", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(engine)!;
+        var startRefreshMethod = typeof(SourceCatalog).GetMethod("StartRefresh", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var discoveryType = startRefreshMethod.ReturnType.GenericTypeArguments[0];
+        var refreshDelegateType = typeof(Func<>).MakeGenericType(startRefreshMethod.ReturnType);
+        var refreshDelegate = Delegate.CreateDelegate(refreshDelegateType, engine, startRefreshMethod);
+        var coordinatorType = typeof(ForegroundRefreshStart<>).MakeGenericType(discoveryType);
+        var coordinator = Activator.CreateInstance(coordinatorType, engine, refreshGate, refreshDelegate)!;
+        var startDelegate = Delegate.CreateDelegate(refreshDelegateType, coordinator, coordinatorType.GetMethod(nameof(ForegroundRefreshStart<object>.Start))!);
+        var trackBackground = typeof(SourceCatalog).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(method => method.Name == "TrackBackground")
+            .MakeGenericMethod(discoveryType);
+
+        // The foreground request owns the refresh monitor before the background starter reaches StartRefresh.
+        var background = Task.Factory.StartNew(
+            () => (Task)trackBackground.Invoke(engine, [startDelegate])!,
+            CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+        var completed = await Task.WhenAny(background, Task.Delay(TimeSpan.FromSeconds(10)));
+        await Assert.That(completed).IsEqualTo(background);
+
+        var foreground = (Task<PublishedPackage[]>)coordinatorType.GetProperty(nameof(ForegroundRefreshStart<object>.Foreground))!
+            .GetValue(coordinator)!;
+        var packages = await foreground.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(packages.Length).IsEqualTo(3);
+        await Assert.That(github.Downloads).IsEqualTo(2);
+        await catalog.DisposeAsync();
+    }
+
+    [Test]
     public async Task NewerCacheSchemaIsRejectedWithoutChangingTheCatalog()
     {
         using var fixture = new PackageRewriteFixture();
@@ -861,5 +910,26 @@ public class PackageRewriteFeedTests
         await app.StartAsync();
         app.Services.GetRequiredService<IOptions<ProxyOptions>>().Value.BaseUrl = app.Urls.Single();
         return app;
+    }
+
+    private sealed class ForegroundRefreshStart<T>(
+        SourceCatalog catalog, object refreshGate, Func<Task<T>> startRefresh)
+    {
+        private readonly TaskCompletionSource _foregroundEnteredRefresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<PublishedPackage[]>? Foreground { get; private set; }
+
+        public Task<T> Start()
+        {
+            Foreground = Task.Factory.StartNew(() =>
+            {
+                lock (refreshGate)
+                {
+                    _foregroundEnteredRefresh.TrySetResult();
+                    return catalog.GetPackagesAsync(CancellationToken.None);
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+            _foregroundEnteredRefresh.Task.GetAwaiter().GetResult();
+            return startRefresh();
+        }
     }
 }
