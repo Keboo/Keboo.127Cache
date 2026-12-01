@@ -1427,6 +1427,24 @@ public sealed class OfflineFeedTests : IDisposable
     }
 
     [Test]
+    public async Task RecoverableFreshBuildFailureDoesNotHideAnotherBuild()
+    {
+        _github.Runs = [_github.AddBuild(100, 1, "Alpha"), _github.AddBuild(200, 2, "Beta")];
+        _github.OpenPullRequests = [new(1), new(2)];
+        _github.FailDownloadForArtifact = _github.PackagesArtifact(100).Id;
+        _github.DownloadError = new JsonException("Synthetic package content failure.");
+
+        await using var server = await StartAsync();
+        await server.App.Services.GetRequiredService<PackageCatalog>()
+            .WaitForStartupAsync(CancellationToken.None);
+
+        using var failed = await server.Client.GetAsync("/flat/alpha/index.json");
+        await Assert.That(failed.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        using var successful = await server.Client.GetAsync("/flat/beta/index.json");
+        await Assert.That(successful.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task MissingOrTamperedRetainedInventoryCannotProveAnUnrelatedPackageIndex(bool tamper)

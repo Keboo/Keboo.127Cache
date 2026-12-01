@@ -142,6 +142,14 @@ solution coverage run, exercise the duplicate-name and probe-prefix regressions:
 & (Join-Path 'scripts' 'Test-CiDiscoveryRegression.ps1') -BaselineCoverageDirectory (Join-Path 'TestResults' 'ci-coverage')
 ```
 
+Discovery subprocess output is streamed while still being captured for assertions.
+Each rerun retains synchronous MTP traces under
+`TestResults/ci-discovery-diagnostics`, outside the disposable probe directories.
+On Linux failure (including a step timeout), CI uploads these as
+`CiDiscoveryDiagnostics`. The trace's `TestNodeUpdateMessage` entries identify
+tests that entered `InProgress` without a terminal state. These diagnostics do not
+change test outcomes, discovery checks, or the ten-minute step bounds.
+
 To generate project-local reports with a fixed filename instead:
 
 ```powershell

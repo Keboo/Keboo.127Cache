@@ -77,6 +77,7 @@ foreach ($module in $requiredModules) {
 
 $id = [Guid]::NewGuid().ToString('N')
 $root = Join-Path (Join-Path $repositoryRoot 'TestResults') "ci-discovery-$id"
+$diagnostics = Join-Path (Join-Path $repositoryRoot 'TestResults') 'ci-discovery-diagnostics' "guard-$id"
 $solutionCopy = Join-Path (Split-Path -Parent $solution) "ci-discovery-$id.slnx"
 if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $solutionCopy)) {
     throw 'The discovery-test paths already exist.'
@@ -131,7 +132,8 @@ public class Canary
     foreach ($project in $projects) {
         & dotnet sln $solutionCopy add $project
         if ($LASTEXITCODE -ne 0) { throw 'Could not add a probe to the copied solution.' }
-        $buildOutput = @(& dotnet build $project --configuration Release --nologo --verbosity quiet 2>&1)
+        $buildOutput = @(& dotnet build $project --configuration Release --nologo --verbosity quiet 2>&1 |
+            & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
         if ($LASTEXITCODE -ne 0) {
             $buildOutput | ForEach-Object { Write-Host $_ }
             throw 'Could not build a discovery probe.'
@@ -140,8 +142,11 @@ public class Canary
 
     $pwsh = (Get-Process -Id $PID).Path
     $driver = Join-Path $PSScriptRoot 'Invoke-CiTests.ps1'
+    Write-Host 'CI_DISCOVERY_PHASE=sentinel-failure'
     $failureOutput = @(& $pwsh -NoProfile -File $driver -SolutionPath $solutionCopy `
-        -CoverageDirectory (Join-Path $root 'failing-coverage') 2>&1)
+        -CoverageDirectory (Join-Path $root 'failing-coverage') `
+        -DiagnosticDirectory (Join-Path $diagnostics 'failing') 2>&1 |
+        & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     $failureExit = $LASTEXITCODE
     $failureText = $failureOutput -join "`n"
     if ($failureExit -eq 0 -or !$failureText.Contains('CI_DISCOVERY_SENTINEL')) {
@@ -152,7 +157,8 @@ public class Canary
 
     $test = Join-Path (Split-Path -Parent $projects[0]) 'Canary.cs'
     $testSource.Replace('EXPECTED_NAME', 'Canary') | Set-Content -LiteralPath $test -Encoding utf8
-    $buildOutput = @(& dotnet build $projects[0] --configuration Release --no-restore --nologo --verbosity quiet 2>&1)
+    $buildOutput = @(& dotnet build $projects[0] --configuration Release --no-restore --nologo --verbosity quiet 2>&1 |
+        & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     if ($LASTEXITCODE -ne 0) {
         $buildOutput | ForEach-Object { Write-Host $_ }
         throw 'Could not rebuild the passing discovery probe.'
@@ -161,8 +167,10 @@ public class Canary
     $outputFile = Join-Path $root 'coverage-output.txt'
     $null = New-Item -ItemType File -Path $outputFile
     $env:GITHUB_OUTPUT = $outputFile
+    Write-Host 'CI_DISCOVERY_PHASE=passing-probes'
     $passingOutput = @(& $pwsh -NoProfile -File $driver -SolutionPath $solutionCopy `
-        -CoverageDirectory $passingCoverage 2>&1)
+        -CoverageDirectory $passingCoverage -DiagnosticDirectory (Join-Path $diagnostics 'passing') 2>&1 |
+        & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     $passingExit = $LASTEXITCODE
     $env:GITHUB_OUTPUT = $null
     $passingText = $passingOutput -join "`n"
@@ -315,8 +323,11 @@ public class Canary
     $mutatedPath = Join-Path $mutatedDirectory 'Invoke-CiTests.ps1'
     Set-Content -LiteralPath $mutatedPath -Value $mutatedDriver -Encoding utf8
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Get-CiCoverageReports.ps1') -Destination $mutatedDirectory
+    Write-Host 'CI_DISCOVERY_PHASE=flat-layout-mutation'
     $flatOutput = @(& $pwsh -NoProfile -File $mutatedPath -SolutionPath $solution `
-        -CoverageDirectory (Join-Path $root 'flat-coverage') 2>&1)
+        -CoverageDirectory (Join-Path $root 'flat-coverage') `
+        -DiagnosticDirectory (Join-Path $diagnostics 'flat') 2>&1 |
+        & (Join-Path $PSScriptRoot 'Write-CiCapturedOutput.ps1'))
     $flatExit = $LASTEXITCODE
     if ($flatExit -eq 0 -or !($flatOutput -join "`n").Contains('Expected a nonempty per-module test record')) {
         $flatOutput | ForEach-Object { Write-Host $_ }

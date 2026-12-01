@@ -63,15 +63,21 @@ public sealed class ManagementService(PackageCatalog catalog, ICacheEvictionServ
         return Task.FromResult<IReadOnlyList<SourceInfo>>(result.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
-    public Task<IReadOnlyList<BuildInfo>> GetBuildsAsync(string? source = null, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<BuildInfo>> GetBuildsAsync(string? source = null, CancellationToken cancellationToken = default)
     {
         var targets = Select(source).ToDictionary(x => x.Name, StringComparer.OrdinalIgnoreCase);
         IReadOnlyList<BuildInfo> builds = Volatile.Read(ref _overviewBuilds);
-        return Task.FromResult<IReadOnlyList<BuildInfo>>(builds.Where(build =>
+        var cachedBuilds = new Dictionary<string, HashSet<(int PullRequest, long RunId, int Attempt)>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in targets.Values)
+        {
+            var usage = await target.GetDiskUsageAsync(cancellationToken);
+            cachedBuilds[target.Name] = usage.Builds
+                .Select(build => (build.PullRequest, build.RunId, build.Attempt)).ToHashSet();
+        }
+        return builds.Where(build =>
             targets.TryGetValue(build.Source, out var target)
-            && (!build.Served || target.HasPublishedBuild(build.PullRequest, build.RunId, build.Attempt)
-                || target.GetCachedBuilds().Any(entry => entry.PullRequest == build.PullRequest
-                    && entry.RunId == build.RunId && entry.Attempt == build.Attempt))).ToArray());
+            && (target.HasPublishedBuild(build.PullRequest, build.RunId, build.Attempt)
+                || cachedBuilds[target.Name].Contains((build.PullRequest, build.RunId, build.Attempt)))).ToArray();
     }
 
     public async Task<IReadOnlyList<BuildInfo>> GetOverviewBuildsAsync(CancellationToken cancellationToken = default)
