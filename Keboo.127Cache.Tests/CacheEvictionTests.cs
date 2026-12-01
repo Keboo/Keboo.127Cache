@@ -26,6 +26,7 @@ public class CacheEvictionTests
         public async Task<IReadOnlyList<Artifact>> GetArtifactsAsync(long runId, CancellationToken cancellationToken)
         {
             var artifacts = await inner.GetArtifactsAsync(runId, cancellationToken);
+            // The first lookup is population; signal after eviction's classification lookup.
             if (Interlocked.Increment(ref _artifactQueries) == 2)
                 RemovalArtifactsLoaded?.TrySetResult();
             return artifacts.Select(x => x with { Expired = ArtifactsExpired }).ToArray();
