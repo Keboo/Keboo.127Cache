@@ -21,7 +21,7 @@ public class NuGetLongVersionRestoreTests
     public async Task RealNuGetRestoreSucceedsAtTheSafeLongFilenameBoundary()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 168);
+        var original = "1.2.0-preview." + new string('a', 163);
         var github = await fixture.CreateGitHubAsync(coreVersion: original);
         var version = PackageRewriter.VersionFor(original, 755, 100, 1, 200);
         await Assert.That(NuGetVersion.TryParse(version, out _)).IsTrue();
@@ -44,7 +44,7 @@ public class NuGetLongVersionRestoreTests
     public async Task RealNuGetRestoreExposesAnOverlongClientCacheComponent()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 169);
+        var original = "1.2.0-preview." + new string('a', 164);
         var version = PackageRewriter.VersionFor(original, 755, 100, 1, 200);
         await Assert.That(NuGetVersion.TryParse(version, out _)).IsTrue();
         await Assert.That($"acme.core.{version}.nupkg.sha512".Length).IsEqualTo(256);
@@ -76,7 +76,7 @@ public class NuGetLongVersionRestoreTests
     public async Task OverlongBuildIsIsolatedAndAHealthyBuildStillRestores()
     {
         using var fixture = new PackageRewriteFixture();
-        var original = "1.2.0-preview." + new string('a', 169);
+        var original = "1.2.0-preview." + new string('a', 164);
         var github = await fixture.CreateGitHubAsync(coreVersion: original);
         var cache = Path.Combine(fixture.DirectoryPath, "cache", "sources", "project");
         github.SeedRawCache(cache);

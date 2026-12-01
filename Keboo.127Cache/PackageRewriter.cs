@@ -9,8 +9,6 @@ namespace Keboo.LocalCache;
 
 public static class PackageRewriter
 {
-    private const int RunTokenComponentCount = 7;
-    private const long RunTokenRadix = 1000;
     private static readonly XNamespace CorePropertiesNamespace = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
     private static readonly XNamespace DublinCoreNamespace = "http://purl.org/dc/elements/1.1/";
     internal static readonly IComparer<NuGetVersion> VersionOrder = Comparer<NuGetVersion>.Create(CompareVersions);
@@ -134,13 +132,7 @@ public static class PackageRewriter
     private static string RunTokenFor(long run)
     {
         if (run < 0) throw new InvalidDataException("Run IDs must be non-negative.");
-        var components = new string[RunTokenComponentCount];
-        for (var index = components.Length - 1; index >= 0; index--)
-        {
-            components[index] = (run % RunTokenRadix).ToString(CultureInfo.InvariantCulture);
-            run /= RunTokenRadix;
-        }
-        return string.Join(".", components);
+        return "r" + run.ToString("D19", CultureInfo.InvariantCulture);
     }
 
     private static int CompareVersions(NuGetVersion? left, NuGetVersion? right)
