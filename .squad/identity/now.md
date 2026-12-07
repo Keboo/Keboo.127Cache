@@ -1,9 +1,9 @@
 ---
-updated_at: 2026-11-05T11:38:14.932-08:00
-focus_area: Dependency-aware backlog execution
-active_issues: [11, 13, 19]
+updated_at: 2026-11-30T19:41:56.413-08:00
+focus_area: Floating-version integration coverage for NuGet restore
+active_issues: [18]
 ---
 
 # What We're Focused On
 
-Continuing independent offline, artifact-integrity, and TUnit work. The release guard and cross-platform CI have been merged; publishing and deployment remain unauthorized. Issues #8 and #16 are escalated after reviewer rejection.
+Lead's independent sortable-version and cache-schema revision landed in PR #83, closing #16. Tester is resuming the remaining #18 floating-version integration coverage, validating that real NuGet restore selects the newest run for stable and prerelease packages.
