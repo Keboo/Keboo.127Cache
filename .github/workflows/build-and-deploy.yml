@@ -160,7 +160,7 @@ jobs:
       - name: ReportGenerator
         timeout-minutes: 10
         if: runner.os == 'Linux'
-        uses: danielpalme/ReportGenerator-GitHub-Action@5.6.1
+        uses: danielpalme/ReportGenerator-GitHub-Action@5.6.3
         with:
           reports: ${{ steps.coverage.outputs.reports }}
           targetdir: coveragereport
