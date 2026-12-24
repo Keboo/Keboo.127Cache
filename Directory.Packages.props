@@ -27,10 +27,10 @@
     <PackageVersion Include="NuGet.Protocol" Version="8.0.1" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
     <PackageVersion Include="Moq" Version="4.21.0" />
-    <PackageVersion Include="Moq.AutoMock" Version="4.0.3" />
+    <PackageVersion Include="Moq.AutoMock" Version="4.1.0" />
     <PackageVersion Include="System.CommandLine" Version="3.0.1" />
-    <PackageVersion Include="TUnit" Version="1.95.1" />
-    <PackageVersion Include="TUnit.Assertions" Version="1.95.1" />
-    <PackageVersion Include="TUnit.Engine" Version="1.95.1" />
+    <PackageVersion Include="TUnit" Version="1.95.10" />
+    <PackageVersion Include="TUnit.Assertions" Version="1.95.10" />
+    <PackageVersion Include="TUnit.Engine" Version="1.95.10" />
   </ItemGroup>
 </Project>
